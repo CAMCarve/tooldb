@@ -1,0 +1,158 @@
+name: Release
+
+# Push a tag vX.Y.Z to release tooldb: the tests run on Linux, macOS and Windows, then the CLI
+# and the web UI are built for each, plus the CLI as a WASI component, and all of it is
+# published as a release of this repository with a SHA256SUMS file.
+#
+# The tag must match the version in Cargo.toml, and CHANGELOG.md must have a section
+# "## X.Y.Z", which becomes the release notes.
+#
+# Run it by hand (Actions > Release > Run workflow) to build everything without publishing:
+# the archives are kept as the run's artifacts.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against Cargo.toml and the changelog
+        id: version
+        run: |
+          have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            # A trial build: label it, publish nothing.
+            echo "version=$have-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          test "$have" = "$version" || { echo "::error::Cargo.toml is version $have, the tag is $GITHUB_REF_NAME"; exit 1; }
+          python3 - "$version" > notes.md <<'PY'
+          import re, sys
+          version = sys.argv[1]
+          text = open("CHANGELOG.md").read()
+          m = re.search(rf"^## {re.escape(version)}\b.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          if not m:
+              sys.exit(f"CHANGELOG.md has no section '## {version}'")
+          print(m.group(1).strip())
+          PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: notes
+          path: notes.md
+
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: version
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [version, test]
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: wasm32-wasip2, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: |
+          if [ "$TARGET" = wasm32-wasip2 ]; then
+            # The web UI needs sockets, so the component is the CLI alone.
+            cargo build --release --locked --target "$TARGET" --bin tooldb
+          else
+            cargo build --release --locked --target "$TARGET"
+          fi
+
+      - name: Package
+        run: |
+          mkdir -p out
+          bin="target/$TARGET/release"
+          if [ "$TARGET" = wasm32-wasip2 ]; then
+            cp "$bin/tooldb.wasm" "out/tooldb-$VERSION.wasm"
+            exit 0
+          fi
+          name="tooldb-$VERSION-$TARGET"
+          mkdir "$name"
+          cp README.md LICENSE NOTICE CHANGELOG.md "$name/"
+          if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
+            cp "$bin/tooldb.exe" "$bin/tooldb-ui.exe" "$name/"
+            7z a -tzip "out/$name.zip" "$name" > /dev/null
+          else
+            cp "$bin/tooldb" "$bin/tooldb-ui" "$name/"
+            tar czf "out/$name.tar.gz" "$name"
+          fi
+
+      - name: Check the build runs
+        if: matrix.target != 'wasm32-wasip2' && matrix.target != 'x86_64-apple-darwin'
+        run: |
+          "target/$TARGET/release/tooldb" init smoke.json
+          "target/$TARGET/release/tooldb" check smoke.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tooldb-${{ matrix.target }}
+          path: out/*
+
+  release:
+    name: Publish the release
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          mv notes.md ../notes.md
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * \
+            --repo "$GITHUB_REPOSITORY" --title "tooldb $VERSION" \
+            --notes-file ../notes.md --verify-tag

@@ -1,0 +1,25 @@
+name: CI
+
+# On every push to main and every pull request: tests, clippy and the wasm build, on Linux only
+# (macOS and Windows minutes cost more on a private repository; the release workflow tests on
+# all three before it builds anything).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Tests, clippy and the wasm build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo build --release --target wasm32-wasip2 --bin tooldb

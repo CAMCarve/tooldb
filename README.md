@@ -184,6 +184,14 @@ for byte against `tests/data/carvepath-starter.json`, written by Carvepath's own
 changes). `tests/cli.rs` drives the actual binary; `tests/server.rs` drives the web API over
 real sockets, cross-site and oversized requests and stale saves included.
 
+## Releases
+
+Push a tag `vX.Y.Z` matching `Cargo.toml`'s version, with a `## X.Y.Z` section in
+`CHANGELOG.md` (its release notes). `.github/workflows/release.yml` tests on Linux, macOS and
+Windows, then publishes `tooldb` and `tooldb-ui` for Linux (x86_64), macOS (Apple silicon and
+Intel) and Windows (x86_64), the CLI as `tooldb-X.Y.Z.wasm`, and `SHA256SUMS`. Run the workflow
+by hand to build everything without publishing.
+
 ## License
 
 Apache-2.0, the same license as Carvepath — see `LICENSE` and `NOTICE`. The UI's logo is
