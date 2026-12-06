@@ -1,0 +1,493 @@
+//! The database operations, written against `&mut Library` so they are testable without a file.
+//! Every one of them leaves the library in a state `Library::check` accepts when it returns
+//! `Ok`; the caller checks once more before writing, so a refused operation never reaches disk.
+//!
+//! The operations are stricter than `check` about what they make: no impossible geometry, no
+//! stepover outside (0, 1], no two tools under one name, and no two tools under one number on a
+//! machine. Existing problems in a file are left alone until the user touches them, so a file
+//! Carvepath wrote never becomes uneditable here.
+
+use crate::db::{Cutting, Extra, Geometry, Group, LibTool, Library, Number, ToolKind, Units, VERSION};
+
+/// Carvepath's panels offer tool numbers 1..=TOOL_CHOICES; a number outside that range is
+/// invisible in the plugin, so it is refused here rather than silently ignored there.
+pub const MAX_TOOL_NUMBER: u32 = 40;
+
+/// The group `add` uses when none is given.
+pub const DEFAULT_GROUP: &str = "Ungrouped";
+
+// ------------------------------------------------------------------ parsing ----
+
+/// One `--cutting` spec: `material,machine,pass_depth,stepover,rpm,feed,plunge_feed`. Trailing
+/// fields may be left empty; each takes the value Carvepath's defaults use.
+pub fn parse_cutting(spec: &str) -> Result<Cutting, String> {
+    let fields: Vec<&str> = spec.split(',').map(|f| f.trim()).collect();
+    if fields.len() > 7 {
+        return Err(format!("'{spec}' is not a cutting spec; expected material,machine,pass_depth,stepover,rpm,feed,plunge_feed"));
+    }
+    let d = Cutting::default();
+    let num = |i: usize, what: &str, def: f64| -> Result<f64, String> {
+        match fields.get(i).copied() {
+            None | Some("") => Ok(def),
+            Some(s) => s.parse::<f64>().map_err(|_| format!("{what} '{s}' is not a number")),
+        }
+    };
+    let c = Cutting {
+        material: fields.first().copied().unwrap_or("").to_string(),
+        machine: fields.get(1).copied().unwrap_or("").to_string(),
+        pass_depth: num(2, "pass depth", d.pass_depth)?,
+        stepover: num(3, "stepover", d.stepover)?,
+        rpm: num(4, "rpm", d.rpm)?,
+        feed: num(5, "feed", d.feed)?,
+        plunge_feed: num(6, "plunge feed", d.plunge_feed)?,
+        extra: Extra::new(),
+    };
+    c.validate().map_err(|e| format!("'{spec}': {e}"))?;
+    Ok(c)
+}
+
+/// One `--number` spec: `machine,number`.
+pub fn parse_number(spec: &str) -> Result<Number, String> {
+    let mut it = spec.split(',');
+    let machine = it.next().unwrap_or("").trim().to_string();
+    let number: u32 = it
+        .next()
+        .unwrap_or("")
+        .trim()
+        .parse()
+        .map_err(|_| format!("'{spec}' is not a number spec; expected machine,number"))?;
+    if machine.is_empty() {
+        return Err(format!("'{spec}' names no machine"));
+    }
+    if it.next().is_some() {
+        return Err(format!("'{spec}' has too many fields; expected machine,number"));
+    }
+    check_numbers(&[Number::new(machine.clone(), number)])?;
+    Ok(Number::new(machine, number))
+}
+
+// ------------------------------------------------------------------ specs ----
+
+/// Everything `add` and `edit` can set. `None` means "not given": add falls back to defaults,
+/// edit leaves the field alone. Serializable so the web UI can send one over HTTP; the CLI
+/// builds it from flags and never touches serde.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ToolSpec {
+    pub name: Option<String>,
+    pub group: Option<String>,
+    pub notes: Option<String>,
+    pub units: Option<Units>,
+    pub clear_units: bool,
+    pub kind: Option<ToolKind>,
+    pub diameter: Option<f64>,
+    pub angle_deg: Option<f64>,
+    pub tip_diameter: Option<f64>,
+    pub tip_radius: Option<f64>,
+    pub corner_radius: Option<f64>,
+    pub flutes: Option<u32>,
+    pub flute_length: Option<f64>,
+    /// Cutting rows; on edit these replace the tool's rows entirely when any are given — or
+    /// always, even when empty, with `replace_cutting` (the web UI's editor sends the whole set,
+    /// so removing the last row must clear them).
+    pub cutting: Vec<Cutting>,
+    pub replace_cutting: bool,
+    /// Tool numbers; on edit these replace the rows for the machines they name — or all of
+    /// them, when `replace_numbers` is set (the web UI's editor sends the whole set).
+    pub numbers: Vec<Number>,
+    pub replace_numbers: bool,
+}
+
+fn apply_geometry(g: &mut Geometry, s: &ToolSpec) -> Result<(), String> {
+    let non_neg = |what: &str, v: f64| -> Result<f64, String> {
+        if !v.is_finite() || v < 0.0 {
+            return Err(format!("{what} must be a number of 0 or more, not {v}"));
+        }
+        Ok(v)
+    };
+    if let Some(v) = s.diameter {
+        g.diameter = non_neg("diameter", v)?;
+    }
+    if let Some(v) = s.angle_deg {
+        g.angle_deg = non_neg("angle", v)?;
+    }
+    if let Some(v) = s.tip_diameter {
+        g.tip_diameter = non_neg("tip diameter", v)?;
+    }
+    if let Some(v) = s.tip_radius {
+        g.tip_radius = non_neg("tip radius", v)?;
+    }
+    if let Some(v) = s.corner_radius {
+        g.corner_radius = non_neg("corner radius", v)?;
+    }
+    if let Some(v) = s.flutes {
+        g.flutes = v;
+    }
+    if let Some(v) = s.flute_length {
+        g.flute_length = non_neg("flute length", v)?;
+    }
+    if let Some(k) = s.kind {
+        g.kind = k;
+    }
+    Ok(())
+}
+
+/// The smallest tool number in 1..=MAX not used by any tool on `machine`.
+fn free_number(lib: &Library, machine: &str) -> Option<u32> {
+    (1..=MAX_TOOL_NUMBER).find(|n| lib.tools().all(|(_, t)| t.number_on(machine) != Some(*n)))
+}
+
+fn name_taken(lib: &Library, name: &str, except_id: Option<&str>) -> bool {
+    lib.tools().any(|(_, t)| Some(t.id.as_str()) != except_id && t.name.eq_ignore_ascii_case(name))
+}
+
+/// The first of "`base` `word`", "`base` `word` 2", … no tool is named yet.
+fn free_name(lib: &Library, base: &str, word: &str) -> String {
+    let first = format!("{base} {word}");
+    if !name_taken(lib, &first, None) {
+        return first;
+    }
+    (2..).map(|k| format!("{base} {word} {k}")).find(|n| !name_taken(lib, n, None)).unwrap_or(first)
+}
+
+fn note_names(lib: &mut Library, t: &LibTool) {
+    for c in &t.cutting {
+        lib.note(true, &c.material);
+        lib.note(false, &c.machine);
+    }
+    for n in &t.numbers {
+        lib.note(false, &n.machine);
+    }
+}
+
+/// Numbers arriving over HTTP (the UI's editor) bypass `parse_number`, so the range Carvepath's
+/// panel offers is checked here too: a number outside 1..=MAX would save fine and then be
+/// invisible in the plugin.
+fn check_numbers(nums: &[Number]) -> Result<(), String> {
+    for n in nums {
+        if n.machine.trim().is_empty() {
+            return Err(format!("tool number {} names no machine", n.number));
+        }
+        if n.number == 0 || n.number > MAX_TOOL_NUMBER {
+            return Err(format!("tool numbers run from 1 to {MAX_TOOL_NUMBER} in Carvepath, not {}", n.number));
+        }
+    }
+    Ok(())
+}
+
+/// A tool's numbers, `after` a change from `before`: one number per machine, and every number
+/// it newly takes free on that machine. Carvepath finds tools by number, so two tools under T3
+/// on one machine would put the wrong cutter in the spindle. A clash the tool already had is
+/// left for the user to fix, so it doesn't block unrelated edits.
+fn check_new_numbers(lib: &Library, own_id: Option<&str>, before: &[Number], after: &[Number]) -> Result<(), String> {
+    for (i, n) in after.iter().enumerate() {
+        if after[..i].iter().any(|m| m.machine.eq_ignore_ascii_case(&n.machine)) {
+            return Err(format!("two tool numbers on {}; a tool has one number per machine", n.machine));
+        }
+        let had = before.iter().any(|b| b.machine.eq_ignore_ascii_case(&n.machine) && b.number == n.number);
+        if had {
+            continue;
+        }
+        if let Some((_, other)) = lib.tools().find(|(_, t)| Some(t.id.as_str()) != own_id && t.number_on(&n.machine) == Some(n.number)) {
+            return Err(format!("T{} on {} is already '{}'", n.number, n.machine, other.name));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the cutting rows in `rows` that aren't already in `before` unchanged.
+fn check_new_cutting(before: &[Cutting], rows: &[Cutting]) -> Result<(), String> {
+    for c in rows.iter().filter(|c| !before.contains(c)) {
+        c.validate().map_err(|e| format!("cutting data for {}, {}: {e}", or_any(&c.material), or_any(&c.machine)))?;
+    }
+    Ok(())
+}
+
+fn or_any(s: &str) -> &str {
+    if s.trim().is_empty() {
+        "any"
+    } else {
+        s
+    }
+}
+
+// ---------------------------------------------------------------- commands ----
+
+/// Add a tool. Returns its new id.
+pub fn add(lib: &mut Library, s: &ToolSpec) -> Result<String, String> {
+    let name = s.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or("a tool needs a name; pass --name")?;
+    let group = s.group.as_deref().map(str::trim).filter(|g| !g.is_empty()).unwrap_or(DEFAULT_GROUP);
+    if name_taken(lib, name, None) {
+        return Err(format!("a tool named '{name}' is already in the database; edit it or give the new one another name"));
+    }
+    let mut g = Geometry::default();
+    apply_geometry(&mut g, s)?;
+    g.validate()?;
+    check_new_cutting(&[], &s.cutting)?;
+    check_numbers(&s.numbers)?;
+    check_new_numbers(lib, None, &[], &s.numbers)?;
+    let mut t = LibTool {
+        id: lib.fresh_id(name),
+        name: name.to_string(),
+        notes: s.notes.clone().unwrap_or_default(),
+        geometry: g,
+        cutting: s.cutting.clone(),
+        numbers: s.numbers.clone(),
+        units: s.units,
+        extra: Extra::new(),
+    };
+    // No numbers given and the database knows exactly one machine: take the next free number on
+    // it, the way the plugin's tool form does. More than one machine: nothing is guessable.
+    if t.numbers.is_empty() && lib.machines.len() == 1 {
+        let machine = lib.machines[0].clone();
+        if let Some(n) = free_number(lib, &machine) {
+            t.numbers.push(Number::new(machine, n));
+        }
+    }
+    note_names(lib, &t);
+    lib.group_mut(group).tools.push(t.clone());
+    lib.check()?;
+    Ok(t.id)
+}
+
+/// Edit the tool `key` names (id, name, or number on `machine`). `None` fields stay as they are;
+/// given cutting rows replace all of them; given numbers replace the rows for their machines.
+pub fn edit(lib: &mut Library, key: &str, machine: &str, s: &ToolSpec) -> Result<(), String> {
+    let before = lib.find(key, machine).cloned().ok_or_else(|| format!("no tool matching '{key}'"))?;
+    let id = before.id.clone();
+    let mut t = before.clone();
+    if let Some(name) = s.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        // Only a new name must be free: a tool that already shares its name (from an older
+        // file) can still be saved unchanged.
+        if !name.eq_ignore_ascii_case(&before.name) && name_taken(lib, name, Some(&id)) {
+            return Err(format!("a tool named '{name}' is already in the database"));
+        }
+        t.name = name.to_string();
+    }
+    if let Some(notes) = &s.notes {
+        t.notes = notes.clone();
+    }
+    if s.clear_units {
+        t.units = None;
+    } else if let Some(u) = s.units {
+        t.units = Some(u);
+    }
+    apply_geometry(&mut t.geometry, s)?;
+    if t.geometry != before.geometry {
+        t.geometry.validate()?;
+    }
+    if s.replace_cutting || !s.cutting.is_empty() {
+        check_new_cutting(&before.cutting, &s.cutting)?;
+        t.cutting = s.cutting.clone();
+    }
+    check_numbers(&s.numbers)?;
+    if s.replace_numbers {
+        t.numbers = s.numbers.clone();
+    } else {
+        for n in &s.numbers {
+            match t.numbers.iter().position(|x| x.machine.eq_ignore_ascii_case(&n.machine)) {
+                Some(i) => t.numbers[i] = n.clone(),
+                None => t.numbers.push(n.clone()),
+            }
+        }
+    }
+    check_new_numbers(lib, Some(&id), &before.numbers, &t.numbers)?;
+    note_names(lib, &t);
+    // Moving between groups: the UI's group field is a move, not just a label.
+    let current = lib.tools().find(|(_, x)| x.id == id).map(|(g, _)| g.name.clone()).unwrap_or_default();
+    match s.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        Some(group) if !group.eq_ignore_ascii_case(&current) => {
+            lib.remove(&id);
+            lib.group_mut(group).tools.push(t);
+        }
+        _ => {
+            if let Some(slot) = lib.find_mut(&id) {
+                *slot = t;
+            }
+        }
+    }
+    lib.check()
+}
+
+/// Delete the tool `key` names.
+pub fn delete(lib: &mut Library, key: &str, machine: &str) -> Result<(), String> {
+    let id = lib.find(key, machine).map(|t| t.id.clone()).ok_or_else(|| format!("no tool matching '{key}'"))?;
+    lib.remove(&id);
+    Ok(())
+}
+
+/// Copy the tool `key` names, under `as_name` or else "<name> copy", into `group` or else the
+/// original's group. The copy gets a new id, and on each machine the original has a number,
+/// the next free number there (none when all 40 are taken) — never the original's.
+pub fn copy(lib: &mut Library, key: &str, machine: &str, as_name: Option<&str>, group: Option<&str>) -> Result<String, String> {
+    let mut t = lib.find(key, machine).cloned().ok_or_else(|| format!("no tool matching '{key}'"))?;
+    let source_group = lib.tools().find(|(_, x)| x.id == t.id).map(|(g, _)| g.name.clone()).unwrap_or_default();
+    let name = match as_name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => {
+            if name_taken(lib, n, None) {
+                return Err(format!("a tool named '{n}' is already in the database"));
+            }
+            n.to_string()
+        }
+        None => free_name(lib, &t.name, "copy"),
+    };
+    let group = group.map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).unwrap_or(source_group);
+    let group = if group.is_empty() { DEFAULT_GROUP.to_string() } else { group };
+    let mut numbers: Vec<Number> = Vec::new();
+    for n in &t.numbers {
+        if numbers.iter().any(|m| m.machine.eq_ignore_ascii_case(&n.machine)) {
+            continue;
+        }
+        if let Some(free) = free_number(lib, &n.machine) {
+            numbers.push(Number { number: free, ..n.clone() });
+        }
+    }
+    t.numbers = numbers;
+    t.name = name;
+    t.id = lib.fresh_id(&t.name);
+    note_names(lib, &t);
+    lib.group_mut(&group).tools.push(t.clone());
+    lib.check()?;
+    Ok(t.id)
+}
+
+/// Add an empty group by name. A group is only a label tools are shelved under, and Carvepath's
+/// checks say nothing about emptiness, so a name can exist before its first tool does.
+pub fn add_group(lib: &mut Library, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a group needs a name".into());
+    }
+    if lib.groups.iter().any(|g| g.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("a group named '{name}' is already in the database"));
+    }
+    lib.group_mut(name);
+    lib.check()
+}
+
+/// Remove a group by name. An empty one simply goes away; one that holds tools moves them to
+/// "Ungrouped" first, so removing a label never deletes a cutter. "Ungrouped" is the landing
+/// spot, so it can only go away while empty.
+pub fn remove_group(lib: &mut Library, name: &str) -> Result<(), String> {
+    let idx = lib
+        .groups
+        .iter()
+        .position(|g| g.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("no group named '{name}'"))?;
+    if lib.groups[idx].name.eq_ignore_ascii_case(DEFAULT_GROUP) && !lib.groups[idx].tools.is_empty() {
+        return Err(format!(
+            "'{DEFAULT_GROUP}' is where a removed group's tools land, so it can only be removed while empty; \
+             move its {} tool(s) to another group first",
+            lib.groups[idx].tools.len()
+        ));
+    }
+    let removed = lib.groups.remove(idx);
+    if !removed.tools.is_empty() {
+        lib.group_mut(DEFAULT_GROUP).tools.extend(removed.tools);
+    }
+    lib.check()
+}
+
+/// What an import did, for the summary line.
+#[derive(Debug, Default, PartialEq)]
+pub struct ImportReport {
+    pub added: usize,
+    /// Tools given a new id, because theirs was taken (or empty).
+    pub renamed: usize,
+    /// Tools given a new name, because theirs was taken: "<name> (imported)".
+    pub renamed_names: usize,
+    /// Tool numbers left off, because another tool already has that number on that machine.
+    pub numbers_dropped: usize,
+}
+
+/// Merge every tool of `other` into `lib`. Ids that would collide (or are empty) get a fresh
+/// one — Carvepath's toolpaths refer to ids, so an imported tool must keep a distinct one. Names
+/// that would collide get " (imported)", and numbers already taken on a machine are left off,
+/// so the merged database keeps one tool per name and per number. Tools land in `group_pref`,
+/// else their group of origin, else "Imported".
+pub fn import(lib: &mut Library, other: &Library, group_pref: Option<&str>) -> Result<ImportReport, String> {
+    let mut report = ImportReport::default();
+    for (group, t) in other.tools() {
+        let mut t = t.clone();
+        if t.id.trim().is_empty() || lib.tools().any(|(_, o)| o.id == t.id) {
+            t.id = lib.fresh_id(&t.name);
+            report.renamed += 1;
+        }
+        if name_taken(lib, &t.name, None) {
+            let base = t.name.clone();
+            let candidate = |k: u32| if k == 1 { format!("{base} (imported)") } else { format!("{base} (imported {k})") };
+            t.name = (1..).map(candidate).find(|n| !name_taken(lib, n, None)).unwrap_or_else(|| candidate(1));
+            report.renamed_names += 1;
+        }
+        let before = t.numbers.len();
+        let mut kept: Vec<Number> = Vec::new();
+        for n in t.numbers {
+            let clash = kept.iter().any(|k| k.machine.eq_ignore_ascii_case(&n.machine))
+                || lib.tools().any(|(_, o)| o.number_on(&n.machine) == Some(n.number));
+            if !clash {
+                kept.push(n);
+            }
+        }
+        report.numbers_dropped += before - kept.len();
+        t.numbers = kept;
+        let target = group_pref.map(str::trim).filter(|g| !g.is_empty()).unwrap_or(&group.name).to_string();
+        let target = if target.trim().is_empty() { "Imported".to_string() } else { target };
+        note_names(lib, &t);
+        lib.group_mut(&target).tools.push(t);
+        report.added += 1;
+    }
+    for m in &other.materials {
+        lib.note(true, m);
+    }
+    for m in &other.machines {
+        lib.note(false, m);
+    }
+    lib.check()?;
+    Ok(report)
+}
+
+/// A copy of `lib` holding only the given groups (any case) and/or tool keys. No filters: the
+/// whole database. Groups must exist and keys must resolve (numbers via `machine`); a filter that
+/// matches nothing is an error, not a quiet empty file.
+pub fn export(lib: &Library, machine: &str, groups: &[String], keys: &[String]) -> Result<Library, String> {
+    if groups.is_empty() && keys.is_empty() {
+        return Ok(lib.clone());
+    }
+    let mut out = Library {
+        version: VERSION,
+        materials: lib.materials.clone(),
+        machines: lib.machines.clone(),
+        groups: Vec::new(),
+        extra: lib.extra.clone(),
+    };
+    for name in groups {
+        let g = lib
+            .groups
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or_else(|| format!("the database has no group '{name}'"))?;
+        if !out.groups.iter().any(|o| o.name == g.name) {
+            out.groups.push(g.clone());
+        }
+    }
+    for key in keys {
+        let t = lib.find(key, machine).cloned().ok_or_else(|| format!("no tool matching '{key}'"))?;
+        let source = lib.groups.iter().find(|g| g.tools.iter().any(|x| x.id == t.id));
+        match out.groups.iter().position(|x| source.is_some_and(|s| s.name == x.name)) {
+            // A tool already here (its group was selected whole, or an earlier key took it):
+            // once, not twice — check() refuses duplicate ids, and rightly.
+            Some(i) => {
+                if !out.groups[i].tools.iter().any(|x| x.id == t.id) {
+                    out.groups[i].tools.push(t);
+                }
+            }
+            None => out.groups.push(Group {
+                name: source.map(|s| s.name.clone()).unwrap_or_default(),
+                tools: vec![t],
+                extra: source.map(|s| s.extra.clone()).unwrap_or_default(),
+            }),
+        }
+    }
+    out.check()?;
+    Ok(out)
+}

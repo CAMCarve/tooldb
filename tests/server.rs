@@ -1,0 +1,411 @@
+//! The web API, driven over real sockets against a real folder: start the server on port 0,
+//! then exercise every endpoint the UI uses.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tooldb-srv-{}-{tag}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// Start the server on an ephemeral port; returns its port. The thread lives for the test run.
+fn start(dir: PathBuf) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    std::thread::spawn(move || tooldb::server::serve(listener, dir));
+    port
+}
+
+fn req(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
+    use std::net::TcpStream;
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut msg = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    match body {
+        Some(b) => msg += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()),
+        None => msg += "\r\n",
+    }
+    s.write_all(msg.as_bytes()).expect("write");
+    let mut out = String::new();
+    s.read_to_string(&mut out).expect("read");
+    let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+    let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, body.to_string())
+}
+
+fn get_json(port: u16, path: &str) -> serde_json::Value {
+    let (status, body) = req(port, "GET", path, None);
+    assert_eq!(status, 200, "{path}: {body}");
+    serde_json::from_str(&body).expect("json")
+}
+
+#[test]
+fn the_whole_ui_flow_over_http() {
+    let dir = temp_dir("flow");
+    let port = start(dir.clone());
+
+    // The folder starts empty.
+    let dbs = get_json(port, "/api/dbs");
+    assert_eq!(dbs["dbs"].as_array().expect("array").len(), 0);
+
+    // Create a starter database.
+    let (status, body) = req(port, "POST", "/api/new", Some(r#"{"name":"shop","starter":true}"#));
+    assert_eq!(status, 200, "{body}");
+    let dbs = get_json(port, "/api/dbs");
+    assert_eq!(dbs["dbs"][0]["name"], "shop.json");
+    assert_eq!(dbs["dbs"][0]["tools"], 12);
+
+    // A duplicate name is refused.
+    let (status, body) = req(port, "POST", "/api/new", Some(r#"{"name":"shop.json"}"#));
+    assert_eq!(status, 400);
+    assert!(body.contains("already exists"), "{body}");
+
+    // The library loads and is the starter set.
+    let lib = get_json(port, "/api/db/shop");
+    assert_eq!(lib["version"], 1);
+    assert_eq!(lib["groups"].as_array().expect("groups").len(), 6);
+
+    // Add a tool; it auto-numbers to 13 on the one machine.
+    let (status, body) = req(port, "POST", "/api/db/shop/add",
+        Some(r#"{"name":"6 mm upcut","group":"End Mills","diameter":6.0,"flutes":2,
+                 "cutting":[{"material":"MDF","machine":"My router","pass_depth":1.2,"stepover":0.4,
+                             "rpm":18000.0,"feed":2400.0,"plunge_feed":700.0}]}"#));
+    assert_eq!(status, 200, "{body}");
+    let added: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(added["id"], "6-mm-upcut");
+    let lib = get_json(port, "/api/db/shop");
+    assert_eq!(lib["groups"][0]["tools"].as_array().expect("tools").len(), 4);
+
+    // Edit: rename, move to a new group, change the diameter. Numbers are not given, so the
+    // auto-assigned one survives (merge semantics — only `replace_numbers` swaps the whole set).
+    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
+        Some(r#"{"id":"6-mm-upcut","spec":{"name":"6 mm upcut 2FL","group":"My mills","diameter":6.0}}"#));
+    assert_eq!(status, 200, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    let all: Vec<String> = lib["groups"].as_array().expect("groups").iter()
+        .flat_map(|g| g["tools"].as_array().expect("t").iter())
+        .map(|t| t["name"].as_str().expect("name").to_string())
+        .collect();
+    assert!(all.contains(&"6 mm upcut 2FL".to_string()));
+    let my_mills = lib["groups"].as_array().expect("groups").iter()
+        .find(|g| g["name"] == "My mills").expect("new group");
+    assert_eq!(my_mills["tools"].as_array().expect("tools")[0]["id"], "6-mm-upcut");
+
+    // A refused edit (zero diameter) leaves the file untouched.
+    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
+        Some(r#"{"id":"6-mm-upcut","spec":{"diameter":0}}"#));
+    assert_eq!(status, 400);
+    assert!(body.contains("diameter"), "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    let t = find_tool(&lib, "6-mm-upcut");
+    assert_eq!(t["geometry"]["diameter"], 6.0, "the refused edit changed nothing");
+
+    // A tool number outside Carvepath's 1..=40 panel range is refused, not saved invisible.
+    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
+        Some(r#"{"id":"6-mm-upcut","spec":{"numbers":[{"machine":"My router","number":41}],"replace_numbers":true}}"#));
+    assert_eq!(status, 400);
+    assert!(body.contains("1 to 40"), "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    let t = find_tool(&lib, "6-mm-upcut");
+    assert_eq!(t["numbers"].as_array().expect("numbers").len(), 1, "the refused edit changed nothing");
+
+    // Duplicate into the tool's group, then delete the copy.
+    let (status, body) = req(port, "POST", "/api/db/shop/duplicate", Some(r#"{"id":"6-mm-upcut","name":"6 mm upcut spare","group":"My mills"}"#));
+    assert_eq!(status, 200, "{body}");
+    let dup: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(dup["id"], "6-mm-upcut-spare");
+    let lib = get_json(port, "/api/db/shop");
+    let my_mills = lib["groups"].as_array().expect("groups").iter()
+        .find(|g| g["name"] == "My mills").expect("group");
+    assert!(
+        my_mills["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut-spare"),
+        "the copy stays in the tool's group"
+    );
+    let (status, _) = req(port, "POST", "/api/db/shop/delete", Some(r#"{"id":"6-mm-upcut-spare"}"#));
+    assert_eq!(status, 200);
+    let lib = get_json(port, "/api/db/shop");
+    assert!(find_tool(&lib, "6-mm-upcut-spare").is_null());
+
+    // Group manager: an empty group can be added, a duplicate (in any case) refused, and the
+    // empty group removed again.
+    let (status, body) = req(port, "POST", "/api/db/shop/group/add", Some(r#"{"name":"Spares"}"#));
+    assert_eq!(status, 200, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    let spares = lib["groups"].as_array().expect("groups").iter()
+        .find(|g| g["name"] == "Spares").expect("the new group");
+    assert_eq!(spares["tools"].as_array().expect("tools").len(), 0, "a new group is empty");
+    let (status, body) = req(port, "POST", "/api/db/shop/group/add", Some(r#"{"name":"spares"}"#));
+    assert_eq!(status, 400);
+    assert!(body.contains("already"), "{body}");
+    let (status, body) = req(port, "POST", "/api/db/shop/group/delete", Some(r#"{"name":"Spares"}"#));
+    assert_eq!(status, 200, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    assert!(!lib["groups"].as_array().expect("groups").iter().any(|g| g["name"] == "Spares"));
+
+    // Removing a group that holds tools moves them to Ungrouped; the cutters survive.
+    let (status, body) = req(port, "POST", "/api/db/shop/group/delete", Some(r#"{"name":"My mills"}"#));
+    assert_eq!(status, 200, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    let groups = lib["groups"].as_array().expect("groups");
+    assert!(!groups.iter().any(|g| g["name"] == "My mills"));
+    let ungrouped = groups.iter().find(|g| g["name"] == "Ungrouped").expect("Ungrouped");
+    assert!(
+        ungrouped["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut"),
+        "the moved tool is safe in Ungrouped"
+    );
+
+    // Delete the tool and the database itself.
+    let (status, _) = req(port, "POST", "/api/db/shop/delete", Some(r#"{"id":"6-mm-upcut"}"#));
+    assert_eq!(status, 200);
+    let (status, _) = req(port, "DELETE", "/api/db/shop", None);
+    assert_eq!(status, 200);
+    let dbs = get_json(port, "/api/dbs");
+    assert_eq!(dbs["dbs"].as_array().expect("array").len(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_ui_page_and_path_traps() {
+    let dir = temp_dir("traps");
+    let port = start(dir.clone());
+
+    // The app itself.
+    let (status, body) = req(port, "GET", "/", None);
+    assert_eq!(status, 200);
+    assert!(body.contains("<title>tooldb"), "serves the UI");
+
+    // Path escapes and junk names are refused, not followed.
+    let (status, body) = req(port, "GET", "/api/db/..", None);
+    assert_eq!(status, 400, "{body}");
+    let (status, _) = req(port, "GET", "/api/db/nope", None);
+    assert_eq!(status, 400);
+    let (status, _) = req(port, "GET", "/api/whatever", None);
+    assert_eq!(status, 404);
+
+    // A non-JSON file in the folder is listed as broken, not fatal.
+    std::fs::write(dir.join("junk.json"), "{ not json").expect("write");
+    let dbs = get_json(port, "/api/dbs");
+    let junk = dbs["dbs"].as_array().expect("array").iter().find(|d| d["name"] == "junk.json").expect("listed");
+    assert_eq!(junk["ok"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_file_picker_import_flow() {
+    let dir = temp_dir("import");
+    let port = start(dir.clone());
+
+    let picked = r#"{"version":1,"materials":[],"machines":[],"groups":[{"name":"Ungrouped","tools":[{"id":"bit","name":"6 mm flat","notes":"","geometry":{"kind":"end_mill","diameter":6.0,"angle_deg":90.0,"tip_diameter":0.0,"tip_radius":0.0,"corner_radius":0.0,"flutes":2,"flute_length":10.0},"cutting":[],"numbers":[]}]}]}"#;
+    let pick_req = serde_json::json!({ "name": "picked", "content": picked }).to_string();
+
+    // A valid database file picked from anywhere joins the folder.
+    let (status, body) = req(port, "POST", "/api/import", Some(&pick_req));
+    assert_eq!(status, 200, "{body}");
+    let r: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(r["name"], "picked.json");
+    assert_eq!(r["imported"], true);
+
+    // Picking the same library again simply opens it — no copy is made.
+    let (status, body) = req(port, "POST", "/api/import", Some(&pick_req));
+    assert_eq!(status, 200, "{body}");
+    let r: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(r["name"], "picked.json");
+    assert_eq!(r["imported"], false);
+    assert!(!dir.join("picked-2.json").exists(), "re-picking does not duplicate");
+
+    // A different library under the same name joins under the next free number.
+    let other = picked.replace("6 mm flat", "3 mm ball");
+    let other_req = serde_json::json!({ "name": "picked", "content": other }).to_string();
+    let (status, body) = req(port, "POST", "/api/import", Some(&other_req));
+    assert_eq!(status, 200, "{body}");
+    let r: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(r["name"], "picked-2.json");
+    assert_eq!(r["imported"], true);
+    assert!(dir.join("picked.json").exists() && dir.join("picked-2.json").exists(), "both libraries survive");
+
+    // A file that is not a tool database is refused, and nothing is written.
+    let (status, _) = req(port, "POST", "/api/import",
+        Some(&serde_json::json!({ "name": "junk", "content": "{ not json" }).to_string()));
+    assert_eq!(status, 400);
+    assert!(!dir.join("junk.json").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pencil_rename_flow() {
+    let dir = temp_dir("rename");
+    let port = start(dir.clone());
+
+    let (status, body) = req(port, "POST", "/api/new", Some(r#"{"name":"oldname","starter":true}"#));
+    assert_eq!(status, 200, "{body}");
+
+    // The rename hands back the new file name; the library follows it, the old one is gone.
+    let (status, body) = req(port, "POST", "/api/db/oldname.json/rename", Some(r#"{"name":"newname"}"#));
+    assert_eq!(status, 200, "{body}");
+    let r: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(r["name"], "newname.json");
+    let (status, body) = req(port, "GET", "/api/db/newname.json", None);
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = req(port, "GET", "/api/db/oldname.json", None);
+    assert_eq!(status, 400);
+    assert!(dir.join("newname.json").exists() && !dir.join("oldname.json").exists());
+
+    // Renaming onto itself is a harmless no-op.
+    let (status, body) = req(port, "POST", "/api/db/newname.json/rename", Some(r#"{"name":"newname"}"#));
+    assert_eq!(status, 200, "{body}");
+
+    // A clash with a different database is refused; nothing is clobbered.
+    let (status, _) = req(port, "POST", "/api/new", Some(r#"{"name":"other"}"#));
+    assert_eq!(status, 200);
+    let (status, body) = req(port, "POST", "/api/db/newname.json/rename", Some(r#"{"name":"other"}"#));
+    assert_eq!(status, 400, "{body}");
+    assert!(dir.join("newname.json").exists() && dir.join("other.json").exists());
+
+    // A name that can't be a file name is refused, and so is renaming a database that isn't there.
+    let (status, _) = req(port, "POST", "/api/db/newname.json/rename", Some(r#"{"name":"../escape"}"#));
+    assert_eq!(status, 400);
+    let (status, _) = req(port, "POST", "/api/db/ghost.json/rename", Some(r#"{"name":"whatever"}"#));
+    assert_eq!(status, 400);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn find_tool(lib: &serde_json::Value, id: &str) -> serde_json::Value {
+    lib["groups"].as_array().expect("groups").iter()
+        .flat_map(|g| g["tools"].as_array().expect("tools").iter())
+        .find(|t| t["id"] == id)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+// ------------------------------------------------------- review fixes, Dec 2026 ----
+
+/// A request written out in full, so a test can send any headers (or none).
+fn raw(port: u16, request: &str) -> (u16, String, String) {
+    use std::net::TcpStream;
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    s.write_all(request.as_bytes()).expect("write");
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+    let status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, head.to_string(), body.to_string())
+}
+
+fn post(port: u16, path: &str, headers: &str, body: &str) -> (u16, String, String) {
+    raw(port, &format!("POST {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()))
+}
+
+fn has_tool(port: u16, id: &str) -> bool {
+    !find_tool(&get_json(port, "/api/db/shop"), id).is_null()
+}
+
+#[test]
+fn other_web_pages_cannot_use_the_api() {
+    let dir = temp_dir("csrf");
+    let port = start(dir.clone());
+    let (status, _) = req(port, "POST", "/api/new", Some(r#"{"name":"shop","starter":true}"#));
+    assert_eq!(status, 200);
+    let victim = r#"{"id":"1-4-in-end-mill"}"#;
+
+    // What a cross-site form or no-cors fetch can send without a preflight: text/plain.
+    let (status, _, body) = post(port, "/api/db/shop/delete",
+        "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\n", victim);
+    assert_eq!(status, 403, "{body}");
+    // Even with the right Content-Type, a foreign Origin is refused.
+    let (status, _, _) = post(port, "/api/db/shop/delete",
+        "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\n", victim);
+    assert_eq!(status, 403);
+    // No Origin, but not JSON either (a plain HTML form post).
+    let (status, _, _) = post(port, "/api/db/shop/delete", "Host: 127.0.0.1\r\nContent-Type: text/plain\r\n", victim);
+    assert_eq!(status, 403);
+    // DNS rebinding: the page's own origin, but under the attacker's host name.
+    let (status, _, _) = raw(port, "GET /api/db/shop HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n");
+    assert_eq!(status, 403, "reads are refused too");
+    let (status, _, _) = raw(port, "GET /api/db/shop HTTP/1.1\r\nConnection: close\r\n\r\n");
+    assert_eq!(status, 403, "no Host at all");
+    let (status, _, _) = raw(port, &format!("GET /api/db/shop HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n", port.wrapping_add(1)));
+    assert_eq!(status, 403, "another port's page");
+    assert!(has_tool(port, "1-4-in-end-mill"), "nothing was deleted");
+
+    // The page's own requests still work, by either name.
+    for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
+        let (status, _, body) = post(port, "/api/db/shop/group/add",
+            &format!("Host: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json; charset=utf-8\r\n"),
+            &format!(r#"{{"name":"from {host}"}}"#));
+        assert_eq!(status, 200, "{host}: {body}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn oversized_and_malformed_requests_are_refused_and_the_server_lives() {
+    let dir = temp_dir("limits");
+    let port = start(dir.clone());
+    let (status, _, _) = raw(port, "POST /api/new HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 99999999999999\r\n\r\n");
+    assert_eq!(status, 413);
+    let (status, _, _) = raw(port, "POST /api/new HTTP/1.1\r\nHost: localhost\r\nContent-Length: lots\r\n\r\n");
+    assert_eq!(status, 400);
+    let long = format!("GET /{} HTTP/1.1\r\nHost: localhost\r\n\r\n", "a".repeat(20_000));
+    let (status, _, _) = raw(port, &long);
+    assert_eq!(status, 431);
+    // Still serving.
+    let dbs = get_json(port, "/api/dbs");
+    assert!(dbs["dbs"].is_array());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stale_page_cannot_overwrite_a_newer_file() {
+    let dir = temp_dir("etag");
+    let port = start(dir.clone());
+    let (status, _) = req(port, "POST", "/api/new", Some(r#"{"name":"shop","starter":true}"#));
+    assert_eq!(status, 200);
+    let (status, head, _) = raw(port, "GET /api/db/shop HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    assert_eq!(status, 200);
+    let tag = head.lines().find_map(|l| l.strip_prefix("ETag: ")).expect("an ETag").to_string();
+
+    // With the current version, a change goes through and the version moves on.
+    let json = "Host: localhost\r\nContent-Type: application/json\r\n";
+    let (status, _, body) = post(port, "/api/db/shop/group/add", &format!("{json}If-Match: {tag}\r\n"), r#"{"name":"A"}"#);
+    assert_eq!(status, 200, "{body}");
+
+    // Someone else (the CLI, another tab) writes the file meanwhile; the old version is refused.
+    let before = std::fs::read_to_string(dir.join("shop.json")).expect("read");
+    let (status, _, body) = post(port, "/api/db/shop/delete", &format!("{json}If-Match: {tag}\r\n"), r#"{"id":"1-4-in-end-mill"}"#);
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("changed"), "{body}");
+    assert_eq!(std::fs::read_to_string(dir.join("shop.json")).expect("read"), before, "nothing written");
+    let (status, _, _) = raw(port, &format!("DELETE /api/db/shop HTTP/1.1\r\nHost: localhost\r\nIf-Match: {tag}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(status, 409, "the database itself isn't deleted from a stale page either");
+    assert!(dir.join("shop.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saves_leave_no_temporary_files_and_keep_permissions() {
+    let dir = temp_dir("perm");
+    let port = start(dir.clone());
+    let (status, _) = req(port, "POST", "/api/new", Some(r#"{"name":"shop","starter":true}"#));
+    assert_eq!(status, 200);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("shop.json"), std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let (status, _) = req(port, "POST", "/api/db/shop/group/add", Some(r#"{"name":"A"}"#));
+        assert_eq!(status, 200);
+        let mode = std::fs::metadata(dir.join("shop.json")).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let names: Vec<String> = std::fs::read_dir(&dir).expect("dir").map(|e| e.expect("e").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["shop.json".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

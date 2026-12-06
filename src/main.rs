@@ -1,0 +1,563 @@
+//! The tooldb command line: load a database, run one command, check, and write it back atomically.
+//!
+//! Exit codes: 0 success, 1 an error (missing file, bad spec, refused change), 2 usage.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use tooldb::db::{Library, ToolKind, Units, DEFAULT_FILE};
+use tooldb::ops::{self, ToolSpec};
+
+const USAGE: &str = "\
+tooldb — manage Carvepath tool database files
+
+usage:
+  tooldb init    [FILE] [--empty] [--force]     make a new database (starter set, or --empty)
+  tooldb list    [FILE] [--group G] [--machine M] [--json]
+                                                list tools
+  tooldb show    [FILE] KEY [--machine M]       one tool in full
+  tooldb add     [FILE] --name NAME [options]   add a tool
+  tooldb edit    [FILE] KEY [options]           change a tool; only given options change
+  tooldb delete  [FILE] KEY [--machine M]       remove a tool
+  tooldb copy    [FILE] KEY [--as NAME] [--group G] [--machine M]
+                                                copy a tool (default name: \"NAME copy\";
+                                                default group: the original's)
+  tooldb import  [FILE] OTHER.json [--group G]  merge another database in
+  tooldb export  [FILE] OUT.json [--group G] [--tool KEY] [--machine M] [--force]
+                                                write a copy, whole or filtered (--force
+                                                replaces an existing OUT.json)
+  tooldb check   [FILE]                         validate without changing; lists warnings
+
+options for add and edit:
+  --name NAME            tool name (add: required; edit: rename, keeps the id)
+  --group GROUP          group to put it in (add: default \"Ungrouped\"; edit: moves the tool)
+  --notes TEXT           free-form notes
+  --units mm|in          the units its sizes are shown in (edit: --no-units clears)
+  --kind KIND            one of: end_mill, ball_nose, bull_nose, tapered_ball_nose,
+                         v_bit, drill, thread_mill
+  --diameter MM          cutting diameter (v_bit: widest; tapered ball nose: taper end)
+  --angle DEGREES        included angle (v-bit, tapered ball nose, drill point)
+  --tip-diameter MM      v-bit flat tip diameter
+  --tip-radius MM        tapered ball nose tip radius
+  --corner-radius MM     bull nose corner radius
+  --flutes N             cutting flutes
+  --flute-length MM      cutting length (0: not known)
+  --cutting SPEC         cutting data, repeatable:
+                         material,machine,pass_depth,stepover,rpm,feed,plunge_feed
+                         (leave trailing fields empty for defaults)
+  --number SPEC          tool number, repeatable: machine,number (1..=40)
+
+a tool is named by KEY: its id, its name (any case), or its number on --machine
+(\"7\", \"T7\", \"#7\"). FILE defaults to ./carvepath-tools.json.
+
+examples:
+  tooldb init shop.json
+  tooldb add shop.json --name \"6 mm upcut\" --group EndMills --diameter 6 --flutes 2 \\
+      --cutting \"MDF,My router,1.2,0.4,18000,2400,700\"
+  tooldb list shop.json --machine \"My router\"
+  tooldb edit shop.json T7 --diameter 6.35 --units mm
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => code,
+        Err(msg) => {
+            eprintln!("tooldb: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// ------------------------------------------------------------------ arguments ----
+
+/// The flags one command takes: those with a value, and switches (no value).
+struct Flags {
+    values: &'static [&'static str],
+    switches: &'static [&'static str],
+    /// The most positional arguments (FILE, KEY, OTHER.json, …).
+    positionals: usize,
+}
+
+const TOOL_VALUES: [&str; 14] = [
+    "name", "group", "notes", "units", "kind", "diameter", "angle", "tip-diameter", "tip-radius",
+    "corner-radius", "flutes", "flute-length", "cutting", "number",
+];
+
+/// What each command takes. Anything else is a usage error: a mistyped `--diamter 3` must not
+/// quietly add a 6.35 mm tool.
+fn flags_for(command: &str) -> Option<Flags> {
+    const EDIT_VALUES: [&str; 15] = [
+        "name", "group", "notes", "units", "kind", "diameter", "angle", "tip-diameter", "tip-radius",
+        "corner-radius", "flutes", "flute-length", "cutting", "number", "machine",
+    ];
+    let f = |values, switches, positionals| Some(Flags { values, switches, positionals });
+    match command {
+        "init" => f(&[], &["empty", "force"], 1),
+        "list" => f(&["group", "machine"], &["json"], 1),
+        "show" => f(&["machine"], &[], 2),
+        "add" => f(&TOOL_VALUES, &[], 1),
+        "edit" => f(&EDIT_VALUES, &["no-units"], 2),
+        "delete" | "rm" => f(&["machine"], &[], 2),
+        "copy" => f(&["as", "group", "machine"], &[], 2),
+        "import" => f(&["group"], &[], 2),
+        "export" => f(&["group", "tool", "machine"], &["force"], 2),
+        "check" => f(&[], &[], 1),
+        _ => None,
+    }
+}
+
+/// Positional arguments plus flags, in order of appearance. A value flag is `--name value` or
+/// `--name=value`; a switch is a bare `--name`.
+struct Cli {
+    positionals: Vec<String>,
+    flags: Vec<(String, Option<String>)>,
+}
+
+impl Cli {
+    fn parse(command: &str, args: &[String], spec: &Flags) -> Result<Cli, String> {
+        let mut cli = Cli { positionals: Vec::new(), flags: Vec::new() };
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            i += 1;
+            let Some(rest) = a.strip_prefix("--") else {
+                cli.positionals.push(a.clone());
+                continue;
+            };
+            let (name, inline) = match rest.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (rest, None),
+            };
+            if spec.switches.contains(&name) {
+                if inline.is_some() {
+                    return Err(format!("--{name} takes no value"));
+                }
+                cli.flags.push((name.to_string(), None));
+            } else if spec.values.contains(&name) {
+                let value = match inline {
+                    Some(v) => v,
+                    // A following flag is not a value: `--diameter --flutes 3` is a mistake.
+                    None => match args.get(i).filter(|v| !v.starts_with("--")) {
+                        Some(v) => {
+                            i += 1;
+                            v.clone()
+                        }
+                        None => return Err(format!("--{name} needs a value")),
+                    },
+                };
+                cli.flags.push((name.to_string(), Some(value)));
+            } else {
+                return Err(format!("`{command}` has no option --{name}"));
+            }
+        }
+        if cli.positionals.len() > spec.positionals {
+            let extra = &cli.positionals[spec.positionals..];
+            return Err(format!(
+                "`{command}` didn't expect {}; quote a value with spaces, e.g. --name \"6 mm upcut\"",
+                extra.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        Ok(cli)
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        self.flags.iter().rev().find(|(n, _)| n == name).and_then(|(_, v)| v.as_deref())
+    }
+
+    fn get_required(&self, name: &str, what: &str) -> Result<&str, String> {
+        self.get(name).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("{what}; pass --{name}"))
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.flags.iter().filter(|(n, _)| n == name).filter_map(|(_, v)| v.as_deref()).collect()
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.flags.iter().any(|(n, _)| n == name)
+    }
+
+    /// The file argument: the first positional, or the default name.
+    fn file(&self) -> PathBuf {
+        self.positionals.first().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_FILE))
+    }
+
+    /// The file and the tool key for the commands that name one (`show`, `edit`, `delete`,
+    /// `copy`). The file is the first positional when it looks like a path — it ends in `.json`
+    /// or exists — so `tooldb show T3` works against the default file while
+    /// `tooldb show shop.json T3` still says what it means.
+    fn file_and_key(&self) -> Result<(PathBuf, &str), String> {
+        let default = PathBuf::from(DEFAULT_FILE);
+        match self.positionals.len() {
+            0 => Err("which tool? give its id, name, or number".to_string()),
+            1 => {
+                let p = Path::new(&self.positionals[0]);
+                let looks_like_file = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) || p.exists();
+                if looks_like_file {
+                    Err("which tool? give its id, name, or number".to_string())
+                } else {
+                    Ok((default, p.to_str().ok_or("the tool key isn't valid UTF-8")?))
+                }
+            }
+            _ => Ok((
+                self.positionals[0].clone().into(),
+                self.positionals[1].as_str(),
+            )),
+        }
+    }
+}
+
+fn opt_f64(cli: &Cli, name: &str) -> Result<Option<f64>, String> {
+    match cli.get(name) {
+        None => Ok(None),
+        Some(s) => s.trim().parse::<f64>().map(Some).map_err(|_| format!("--{name} '{s}' is not a number")),
+    }
+}
+
+fn tool_spec(cli: &Cli) -> Result<ToolSpec, String> {
+    let units = if cli.has("units") {
+        Some(Units::parse(cli.get_required("units", "a unit is needed")?)?)
+    } else {
+        None
+    };
+    let kind = if cli.has("kind") {
+        Some(ToolKind::parse(cli.get_required("kind", "a tool kind is needed")?)?)
+    } else {
+        None
+    };
+    let flutes = match cli.get("flutes") {
+        None => None,
+        Some(f) => Some(f.trim().parse::<u32>().map_err(|_| format!("--flutes '{f}' is not a whole number"))?),
+    };
+    let cutting = cli.all("cutting").into_iter().map(ops::parse_cutting).collect::<Result<Vec<_>, _>>()?;
+    let numbers = cli.all("number").into_iter().map(ops::parse_number).collect::<Result<Vec<_>, _>>()?;
+    Ok(ToolSpec {
+        name: cli.get("name").map(|n| n.to_string()),
+        group: cli.get("group").map(|g| g.to_string()),
+        notes: cli.get("notes").map(|n| n.to_string()),
+        clear_units: cli.has("no-units"),
+        units,
+        kind,
+        diameter: opt_f64(cli, "diameter")?,
+        angle_deg: opt_f64(cli, "angle")?,
+        tip_diameter: opt_f64(cli, "tip-diameter")?,
+        tip_radius: opt_f64(cli, "tip-radius")?,
+        corner_radius: opt_f64(cli, "corner-radius")?,
+        flutes,
+        flute_length: opt_f64(cli, "flute-length")?,
+        cutting,
+        numbers,
+        // The CLI keeps its original semantics: given numbers replace the rows for the
+        // machines they name, never the whole set. Only the web UI replaces wholesale.
+        replace_numbers: false,
+        replace_cutting: false,
+    })
+}
+
+// ------------------------------------------------------------------ file IO ----
+
+fn load(path: &Path) -> Result<Library, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Library::parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "no such file: {} — make one first with `tooldb init {}`",
+            path.display(),
+            path.display()
+        )),
+        Err(e) => Err(format!("{} can't be read: {e}", path.display())),
+    }
+}
+
+/// Check, then write atomically (see `tooldb::store`).
+fn save(path: &Path, lib: &Library) -> Result<(), String> {
+    tooldb::store::save(path, lib)
+}
+
+// ---------------------------------------------------------------- commands ----
+
+/// The id of the tool `key` names. With `--machine`, exactly Carvepath's resolution: id, name
+/// (any case), or that machine's number. Without one, a bare number ("9", "T9", "#9") still
+/// works when exactly one tool carries it on any machine; an ambiguous number says so.
+fn resolve_id(lib: &Library, cli: &Cli, key: &str) -> Result<String, String> {
+    let machine = cli.get("machine").unwrap_or("");
+    if let Some(t) = lib.find(key, machine) {
+        return Ok(t.id.clone());
+    }
+    if machine.is_empty() {
+        if let Ok(n) = key.trim().trim_start_matches(['T', 't', '#']).parse::<u32>() {
+            let hits: Vec<&tooldb::db::LibTool> = lib.tools().map(|(_, t)| t).filter(|t| t.has_number(n)).collect();
+            match hits.len() {
+                1 => return Ok(hits[0].id.clone()),
+                2.. => return Err(format!("number {n} is on more than one tool; pass --machine to say which")),
+                _ => {}
+            }
+        }
+    }
+    Err(format!("no tool matching '{key}'"))
+}
+
+fn cmd_init(cli: &Cli) -> Result<ExitCode, String> {
+    let path = cli.file();
+    if path.exists() && !cli.has("force") {
+        return Err(format!("{} already exists; pass --force to replace it", path.display()));
+    }
+    let lib = if cli.has("empty") { Library::default() } else { tooldb::starter::starter() };
+    save(&path, &lib)?;
+    println!("{} — {} tools in {} groups", path.display(), lib.tool_count(), lib.groups.len());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_list(cli: &Cli) -> Result<ExitCode, String> {
+    let lib = load(&cli.file())?;
+    let machine = cli.get("machine").unwrap_or("").trim().to_string();
+    let rows: Vec<(&str, &tooldb::db::LibTool, Option<u32>)> = lib
+        .tools()
+        .filter(|(g, _)| match cli.get("group") {
+            Some(want) => g.name.eq_ignore_ascii_case(want.trim()),
+            None => true,
+        })
+        .map(|(g, t)| (g.name.as_str(), t, if machine.is_empty() { t.first_number() } else { t.number_on(&machine) }))
+        .collect();
+    if cli.has("json") {
+        let out: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(g, t, n)| {
+                serde_json::json!({
+                    "group": g, "id": t.id, "name": t.name, "kind": t.geometry.kind.word(),
+                    "diameter_mm": t.geometry.diameter, "flutes": t.geometry.flutes,
+                    "number": n, "units": t.units_shown().word(), "numbers": t.numbers,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if rows.is_empty() {
+        println!("no tools{}", cli.get("group").map(|g| format!(" in '{g}'")).unwrap_or_default());
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Six columns: group, number, name, kind, diameter, flutes. Widths follow the widest cell.
+    let cells: Vec<[String; 6]> = rows
+        .iter()
+        .map(|(g, t, n)| {
+            [
+                g.to_string(),
+                n.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+                t.name.clone(),
+                t.geometry.kind.word().to_string(),
+                format_trim(t.geometry.diameter),
+                t.geometry.flutes.to_string(),
+            ]
+        })
+        .collect();
+    let width = |col: usize, header: &str| cells.iter().map(|c| c[col].len()).max().unwrap_or(0).max(header.len());
+    let (wg, wn, wk, wd, wf) = (width(0, "GROUP"), width(2, "NAME"), width(3, "KIND"), width(4, "DIA"), width(5, "FLUTES"));
+    println!("{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}", "GROUP", "#", "NAME", "KIND", "DIA", "FLUTES", wg = wg, wn = wn, wk = wk, wd = wd, wf = wf);
+    for c in &cells {
+        println!("{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}", c[0], c[1], c[2], c[3], c[4], c[5], wg = wg, wn = wn, wk = wk, wd = wd, wf = wf);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn format_trim(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn cmd_show(cli: &Cli) -> Result<ExitCode, String> {
+    let (path, key) = cli.file_and_key()?;
+    let lib = load(&path)?;
+    let id = resolve_id(&lib, cli, key)?;
+    let t = lib.find(&id, "").ok_or_else(|| format!("no tool matching '{key}'"))?;
+    let g = &t.geometry;
+    println!("id:      {}", t.id);
+    println!("name:    {}", t.name);
+    println!("group:   {}", lib.tools().find(|(_, x)| x.id == t.id).map(|(g, _)| g.name.clone()).unwrap_or_default());
+    println!("kind:    {}", g.kind.word());
+    println!("diameter: {} mm   angle: {} deg", format_trim(g.diameter), format_trim(g.angle_deg));
+    if g.tip_diameter > 0.0 {
+        println!("tip diameter: {} mm", format_trim(g.tip_diameter));
+    }
+    if g.tip_radius > 0.0 {
+        println!("tip radius:   {} mm", format_trim(g.tip_radius));
+    }
+    if g.corner_radius > 0.0 {
+        println!("corner radius: {} mm", format_trim(g.corner_radius));
+    }
+    println!("flutes:  {}   flute length: {} mm", g.flutes, format_trim(g.flute_length));
+    println!("units shown: {}{}", t.units_shown().word(), if t.units.is_none() { " (worked out from the name)" } else { "" });
+    if !t.numbers.is_empty() {
+        let nums: Vec<String> = t.numbers.iter().map(|n| format!("{}: {}", n.machine, n.number)).collect();
+        println!("numbers: {}", nums.join(", "));
+    }
+    if !t.notes.is_empty() {
+        println!("notes:   {}", t.notes);
+    }
+    if t.cutting.is_empty() {
+        println!("cutting data: none (Carvepath will use its defaults)");
+    } else {
+        println!("cutting data:");
+        println!("  {:<16} {:<16} {:>8} {:>6} {:>8} {:>8} {:>8}", "material", "machine", "pass/mm", "step", "rpm", "feed", "plunge");
+        for c in &t.cutting {
+            println!(
+                "  {:<16} {:<16} {:>8} {:>6} {:>8} {:>8} {:>8}",
+                c.material,
+                c.machine,
+                format_trim(c.pass_depth),
+                format_trim(c.stepover),
+                format_trim(c.rpm),
+                format_trim(c.feed),
+                format_trim(c.plunge_feed)
+            );
+        }
+    }
+    println!();
+    // The tool's own JSON, exactly as the database stores it.
+    println!("{}", serde_json::to_string_pretty(t).map_err(|e| e.to_string())?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_add(cli: &Cli) -> Result<ExitCode, String> {
+    let path = cli.file();
+    let mut lib = load(&path)?;
+    let s = tool_spec(cli)?;
+    let id = ops::add(&mut lib, &s)?;
+    save(&path, &lib)?;
+    println!("added {id}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_edit(cli: &Cli) -> Result<ExitCode, String> {
+    let (path, key) = cli.file_and_key()?;
+    let mut lib = load(&path)?;
+    let id = resolve_id(&lib, cli, key)?;
+    let s = tool_spec(cli)?;
+    ops::edit(&mut lib, &id, "", &s)?;
+    save(&path, &lib)?;
+    println!("updated {key}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_delete(cli: &Cli) -> Result<ExitCode, String> {
+    let (path, key) = cli.file_and_key()?;
+    let mut lib = load(&path)?;
+    let id = resolve_id(&lib, cli, key)?;
+    ops::delete(&mut lib, &id, "")?;
+    save(&path, &lib)?;
+    println!("deleted {key}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_copy(cli: &Cli) -> Result<ExitCode, String> {
+    let (path, key) = cli.file_and_key()?;
+    let mut lib = load(&path)?;
+    let id = resolve_id(&lib, cli, key)?;
+    let new_id = ops::copy(&mut lib, &id, "", cli.get("as"), cli.get("group"))?;
+    save(&path, &lib)?;
+    println!("copied {key} as {new_id}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_import(cli: &Cli) -> Result<ExitCode, String> {
+    let path = cli.file();
+    let mut lib = load(&path)?;
+    let other = cli
+        .positionals
+        .get(1)
+        .ok_or("which file? give the database to import, e.g. `tooldb import shop.json other.json`")?;
+    let other = load(Path::new(other))?;
+    let report = ops::import(&mut lib, &other, cli.get("group"))?;
+    if report.added == 0 {
+        println!("nothing to import");
+        return Ok(ExitCode::SUCCESS);
+    }
+    save(&path, &lib)?;
+    let mut notes = Vec::new();
+    if report.renamed > 0 {
+        notes.push(format!("{} given new ids", report.renamed));
+    }
+    if report.renamed_names > 0 {
+        notes.push(format!("{} renamed \"… (imported)\" because the name was taken", report.renamed_names));
+    }
+    if report.numbers_dropped > 0 {
+        notes.push(format!("{} tool numbers left off because they were taken", report.numbers_dropped));
+    }
+    let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+    println!("imported {} tools{notes} into {}", report.added, path.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_export(cli: &Cli) -> Result<ExitCode, String> {
+    let path = cli.file();
+    let lib = load(&path)?;
+    let out_path = cli.positionals.get(1).ok_or("where to? give the file to write, e.g. `tooldb export shop.json subset.json`")?;
+    let groups: Vec<String> = cli.all("group").into_iter().map(str::to_string).collect();
+    // Resolve each --tool key the same way show/edit do (id, name, or number with the
+    // any-machine fallback), then export by id, which needs no machine.
+    let keys: Vec<String> = cli.all("tool").into_iter().map(|k| resolve_id(&lib, cli, k)).collect::<Result<_, _>>()?;
+    let out_file = Path::new(out_path);
+    let same = |a: &Path, b: &Path| matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
+    if same(out_file, &path) {
+        return Err(format!("{out_path} is the database being exported; write the copy to another file"));
+    }
+    if out_file.exists() && !cli.has("force") {
+        return Err(format!("{out_path} already exists; pass --force to replace it"));
+    }
+    let out = tooldb::ops::export(&lib, "", &groups, &keys)?;
+    save(out_file, &out)?;
+    println!("wrote {} tools to {out_path}", out.tool_count());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_check(cli: &Cli) -> Result<ExitCode, String> {
+    let path = cli.file();
+    let lib = load(&path)?;
+    lib.check()?;
+    println!("OK: {} tools in {} groups ({} materials, {} machines)", lib.tool_count(), lib.groups.len(), lib.materials.len(), lib.machines.len());
+    // Carvepath opens the file, but these are worth fixing; they don't change the exit code.
+    for w in lib.warnings() {
+        println!("warning: {w}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------- dispatch ----
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    let Some(command) = args.first() else {
+        eprint!("{USAGE}");
+        return Ok(ExitCode::from(2));
+    };
+    if matches!(command.as_str(), "-h" | "--help" | "help") {
+        print!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(spec) = flags_for(command) else {
+        eprint!("tooldb: '{command}' is not a command\n\n{USAGE}");
+        return Ok(ExitCode::from(2));
+    };
+    if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let cli = match Cli::parse(command, &args[1..], &spec) {
+        Ok(cli) => cli,
+        Err(msg) => {
+            eprintln!("tooldb: {msg}\nrun `tooldb --help` for usage");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    match command.as_str() {
+        "init" => cmd_init(&cli),
+        "list" => cmd_list(&cli),
+        "show" => cmd_show(&cli),
+        "add" => cmd_add(&cli),
+        "edit" => cmd_edit(&cli),
+        "delete" | "rm" => cmd_delete(&cli),
+        "copy" => cmd_copy(&cli),
+        "import" => cmd_import(&cli),
+        "export" => cmd_export(&cli),
+        "check" => cmd_check(&cli),
+        other => Err(format!("'{other}' is not a command")),
+    }
+}

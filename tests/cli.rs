@@ -1,0 +1,286 @@
+//! End-to-end tests: the real binary, real files, real exit codes.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn tooldb(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tooldb"));
+    c.current_dir(dir);
+    c
+}
+
+/// A throwaway directory per test, removed when the test ends.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tooldb-test-{}-{tag}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Temp(dir)
+    }
+
+    fn run(&self, args: &[&str]) -> (bool, String, String) {
+        let out = tooldb(&self.0).args(args).output().expect("run tooldb");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.0.join(name)).expect("file exists")
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn init_check_list_show() {
+    let t = Temp::new("init");
+    let (ok, out, err) = t.run(&["init", "shop.json"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("12 tools in 6 groups"), "{out}");
+
+    let (ok, out, err) = t.run(&["check", "shop.json"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("OK: 12 tools"), "{out}");
+
+    let (ok, out, _) = t.run(&["list", "shop.json"]);
+    assert!(ok);
+    assert!(out.contains("1/4 in end mill"), "{out}");
+    assert!(out.contains("60 deg V-bit"), "{out}");
+    assert!(out.contains("V-Bits"), "{out}");
+
+    // --json gives machine-readable rows that parse.
+    let (ok, out, _) = t.run(&["list", "shop.json", "--json"]);
+    assert!(ok);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&out).expect("valid json");
+    assert_eq!(rows.len(), 12);
+    assert_eq!(rows[0]["kind"], "end_mill");
+
+    let (ok, out, _) = t.run(&["show", "shop.json", "T9"]);
+    assert!(ok);
+    // T9 is the second V-bit (numbers run in list order: end mills 1-3, balls 4-6, taper 7, V 8-9).
+    assert!(out.contains("90 deg V-bit"), "{out}");
+    assert!(out.contains("\"kind\": \"v_bit\""), "{out}");
+    // The tool's own JSON, not the whole database.
+    assert!(!out.contains("\"materials\""), "{out}");
+}
+
+#[test]
+fn init_refuses_to_clobber_without_force() {
+    let t = Temp::new("clobber");
+    assert!(t.run(&["init", "shop.json"]).0);
+    let (ok, _, err) = t.run(&["init", "shop.json"]);
+    assert!(!ok);
+    assert!(err.contains("already exists"), "{err}");
+    let (ok, _, _) = t.run(&["init", "shop.json", "--force", "--empty"]);
+    assert!(ok);
+    assert!(t.read("shop.json").contains("\"groups\": []"), "empty init");
+}
+
+#[test]
+fn add_edit_delete_by_key() {
+    let t = Temp::new("add");
+    t.run(&["init", "shop.json"]);
+    let (ok, out, err) = t.run(&[
+        "add", "shop.json", "--name", "6 mm upcut", "--group", "End Mills", "--diameter", "6", "--flutes", "2",
+        "--cutting", "MDF,My router,1.2,0.4,18000,2400,700",
+    ]);
+    assert!(ok, "{err}");
+    assert!(out.contains("added 6-mm-upcut"), "{out}");
+
+    // Auto-numbering: the starter set's one machine got the next free number, 13.
+    let (_, out, _) = t.run(&["show", "shop.json", "6-mm-upcut"]);
+    assert!(out.contains("My router: 13"), "{out}");
+
+    // Editing by name works; the id never changes.
+    let (ok, _, err) = t.run(&["edit", "shop.json", "6 mm upcut", "--units", "mm", "--angle", "0"]);
+    assert!(ok, "{err}");
+    let doc: serde_json::Value = serde_json::from_str(&t.read("shop.json")).expect("json");
+    let tool = doc["groups"][0]["tools"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|t| t["name"] == "6 mm upcut")
+        .expect("tool");
+    assert_eq!(tool["id"], "6-mm-upcut");
+    assert_eq!(tool["units"], "mm");
+
+    // A duplicate name is refused, and the file is untouched.
+    let (ok, _, err) = t.run(&["add", "shop.json", "--name", "6 mm upcut"]);
+    assert!(!ok);
+    assert!(err.contains("already"), "{err}");
+
+    let (ok, _, err) = t.run(&["delete", "shop.json", "6-mm-upcut"]);
+    assert!(ok, "{err}");
+    let (ok, out, _) = t.run(&["list", "shop.json"]);
+    assert!(ok);
+    assert!(!out.contains("6 mm upcut"), "{out}");
+}
+
+#[test]
+fn errors_are_plain_and_files_survive() {
+    let t = Temp::new("errors");
+    // No file: says how to make one.
+    let (ok, _, err) = t.run(&["list", "missing.json"]);
+    assert!(!ok);
+    assert!(err.contains("no such file"), "{err}");
+    assert!(err.contains("tooldb init"), "{err}");
+
+    t.run(&["init", "shop.json"]);
+    // A bad flag value is refused and the database is unchanged.
+    let (ok, _, err) = t.run(&["add", "shop.json", "--name", "x", "--diameter", "huge"]);
+    assert!(!ok);
+    assert!(err.contains("not a number"), "{err}");
+    let (ok, out, _) = t.run(&["check", "shop.json"]);
+    assert!(ok && out.contains("12 tools"), "{out}");
+
+    // A bad tool kind lists the choices.
+    let (ok, _, err) = t.run(&["add", "shop.json", "--name", "x", "--kind", "spade"]);
+    assert!(!ok);
+    assert!(err.contains("end_mill"), "{err}");
+
+    // No command at all: usage, exit code 2.
+    let out = tooldb(&t.0).output().expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("usage:"));
+}
+
+#[test]
+fn import_export_round_trip() {
+    let t = Temp::new("io");
+    t.run(&["init", "shop.json"]);
+    t.run(&["init", "other.json"]);
+
+    // Export a filtered copy of the untouched database.
+    let (ok, out, err) = t.run(&["export", "shop.json", "subset.json", "--group", "V-Bits"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("2 tools"), "{out}");
+    let subset: serde_json::Value = serde_json::from_str(&t.read("subset.json")).expect("json");
+    assert_eq!(subset["groups"].as_array().expect("groups").len(), 1);
+    assert_eq!(subset["groups"][0]["tools"].as_array().expect("tools").len(), 2);
+
+    // Tool keys resolve like everywhere else: a bare number works with no --machine.
+    let (ok, out, err) = t.run(&["export", "shop.json", "pair.json", "--tool", "T1", "--tool", "T2"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("2 tools"), "{out}");
+    let pair: serde_json::Value = serde_json::from_str(&t.read("pair.json")).expect("json");
+    let names: Vec<String> = pair["groups"][0]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name").to_string())
+        .collect();
+    assert_eq!(names, vec!["1/8 in end mill", "1/4 in end mill"]);
+
+    // Importing another database merges same-named groups; colliding ids get new ones.
+    let (ok, out, err) = t.run(&["import", "shop.json", "other.json"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("imported 12 tools"), "{out}");
+    assert!(out.contains("given new ids"), "{out}");
+    let (ok, out, _) = t.run(&["check", "shop.json"]);
+    assert!(ok, "{out}");
+    let (ok, out, _) = t.run(&["list", "shop.json", "--group", "V-Bits"]);
+    assert!(ok);
+    assert_eq!(out.lines().count(), 5, "header plus the 2 original and 2 imported tools");
+}
+
+#[test]
+fn key_without_a_file_uses_the_default_name() {
+    let t = Temp::new("default");
+    // The default file name in the working directory.
+    t.run(&["init"]);
+    assert!(t.0.join("carvepath-tools.json").exists());
+    let (ok, out, err) = t.run(&["show", "T1"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("1/8 in end mill"), "{out}");
+}
+// ------------------------------------------------------- review fixes, Dec 2026 ----
+
+fn code(t: &Temp, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = tooldb(&t.0).args(args).output().expect("run tooldb");
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn mistyped_and_empty_flags_are_usage_errors() {
+    let t = Temp::new("flags");
+    assert!(t.run(&["init", "shop.json"]).0);
+    let before = t.read("shop.json");
+    for args in [
+        vec!["add", "shop.json", "--name", "Typo", "--diamter", "3"],
+        vec!["add", "shop.json", "--name", "NoValue", "--diameter", "--flutes", "3"],
+        vec!["add", "shop.json", "--name", "NoValue", "--diameter"],
+        vec!["add", "shop.json", "--name", "6", "mm", "upcut"],
+        vec!["add", "shop.json", "--name", "X", "--no-units"],
+        vec!["init", "--empty=yes", "x.json"],
+        vec!["frobnicate"],
+    ] {
+        let (c, _, err) = code(&t, &args);
+        assert_eq!(c, Some(2), "{args:?}: {err}");
+    }
+    assert_eq!(t.read("shop.json"), before, "nothing was written");
+    let (_, _, err) = code(&t, &["add", "shop.json", "--name", "Typo", "--diamter", "3"]);
+    assert!(err.contains("--diamter"), "{err}");
+    // A switch before the file no longer swallows it.
+    let (c, _, err) = code(&t, &["init", "--force", "shop.json"]);
+    assert_eq!(c, Some(0), "{err}");
+}
+
+#[test]
+fn export_never_overwrites_by_surprise() {
+    let t = Temp::new("export-safe");
+    assert!(t.run(&["init", "shop.json"]).0);
+    let before = t.read("shop.json");
+    let (ok, _, err) = t.run(&["export", "shop.json", "shop.json", "--group", "Drills"]);
+    assert!(!ok && err.contains("being exported"), "{err}");
+    let (ok, _, err) = t.run(&["export", "shop.json", "./shop.json"]);
+    assert!(!ok, "{err}");
+    assert_eq!(t.read("shop.json"), before);
+    assert!(t.run(&["export", "shop.json", "drills.json", "--group", "drills"]).0);
+    let (ok, _, err) = t.run(&["export", "shop.json", "drills.json", "--group", "V-Bits"]);
+    assert!(!ok && err.contains("--force"), "{err}");
+    let (ok, _, err) = t.run(&["export", "shop.json", "drills.json", "--group", "V-Bits", "--force"]);
+    assert!(ok, "{err}");
+    assert!(t.read("drills.json").contains("60 deg V-bit"));
+}
+
+#[test]
+fn copy_works_without_a_name_and_check_lists_warnings() {
+    let t = Temp::new("copy-check");
+    assert!(t.run(&["init", "shop.json"]).0);
+    let (ok, out, err) = t.run(&["copy", "shop.json", "T3"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("6-mm-end-mill-copy"), "{out}");
+    let (ok, out, _) = t.run(&["show", "shop.json", "6 mm end mill copy"]);
+    assert!(ok && out.contains("group:   End Mills") && out.contains("My router: 13"), "{out}");
+
+    // A file Carvepath would open but that has problems: check passes and says what they are.
+    let text = t.read("shop.json").replacen("\"angle_deg\": 60.0", "\"angle_deg\": 0.0", 1);
+    std::fs::write(t.0.join("shop.json"), text).expect("write");
+    let (ok, out, _) = t.run(&["check", "shop.json"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("warning: 60 deg V-bit"), "{out}");
+}
+
+#[test]
+fn import_reports_what_it_changed() {
+    let t = Temp::new("import-report");
+    assert!(t.run(&["init", "a.json"]).0);
+    assert!(t.run(&["init", "b.json"]).0);
+    let (ok, out, err) = t.run(&["import", "a.json", "b.json"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("12 renamed") && out.contains("12 tool numbers left off"), "{out}");
+    let (_, out, _) = t.run(&["check", "a.json"]);
+    assert!(!out.contains("warning"), "{out}");
+}

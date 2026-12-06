@@ -1,0 +1,190 @@
+# tooldb
+
+A standalone manager for [Carvepath](https://github.com/CAMCarve/Carvepath) tool database files —
+the plain-JSON library the Carvepath SolidCraft plugins keep your cutters in. Manage a shop's tool
+database in the browser, from a terminal, or from a script — without SolidCraft anywhere in sight.
+
+The files are interchangeable: a database written here opens in Carvepath's Tool Database panel,
+and one written there opens here, byte for byte. The starter set produced by `tooldb init` is
+byte-identical to the one Carvepath's engine produces.
+
+## Build
+
+Rust 1.100+, two lines:
+
+```sh
+cargo build --release                 # native binary: target/release/tooldb
+cargo build --release --target wasm32-wasip2
+cp target/wasm32-wasip2/release/tooldb.wasm dist/tooldb.wasm
+```
+
+Rust ≥ 1.100's `wasm32-wasip2` emits a WebAssembly *component* directly — there is no separate
+componentize step. Run the component with any WASI 0.2.2+ runtime:
+
+```sh
+wasmtime run --dir . dist/tooldb.wasm init shop.json
+```
+
+(`--dir .` preopens the working directory; that is the sandbox's rule, not this tool's.)
+
+Only two dependencies: `serde` and `serde_json`.
+
+## Web UI
+
+The friendlier way in — a local web app for managing a whole folder of databases:
+
+```sh
+cargo build --release
+./target/release/tooldb-ui ~/path/to/tool-databases    # opens http://127.0.0.1:8717
+```
+
+`tooldb-ui [FOLDER] [PORT]` — FOLDER defaults to the current directory, PORT to 8717. The server
+binds to 127.0.0.1 only; nothing leaves the machine. Other web pages open in the same browser
+can't reach it either: it answers only requests addressed to `127.0.0.1` or `localhost` (no DNS
+rebinding), refuses any `Origin` but its own, and takes only `application/json` bodies (which a
+cross-site page can't send without a CORS preflight it never gets). Requests are capped at 8 MiB.
+In the browser:
+
+- **Open…** picks a `.json` file from anywhere: one already in the folder simply opens, any
+  other joins the folder under a fresh name — an import never overwrites a library;
+- create, close, rename (✏ next to the name), and delete databases from the title bar, which
+  also shows the open one's name;
+- search the tools, then add, edit, duplicate, and delete — geometry, cutting rows, tool
+  numbers, group, notes, and display units;
+- ⚙ Setup manages group names: add empty groups, or remove a group — its tools move to
+  "Ungrouped", cutters are never deleted with a label;
+- every save runs Carvepath's own checks first, and a refused change never touches the file;
+- a save from a page whose copy is out of date (the file changed in another tab, from the CLI,
+  or in Carvepath) is refused rather than overwriting the newer file, and the page offers to
+  load the current version.
+
+The UI is one HTML file served by a std-only HTTP server — no web framework, no npm, no CDN. It
+goes through the same `ops` the CLI uses, so the two can never disagree about what is valid. It
+is native-only; the wasm build keeps the CLI, since wasm has no sockets to serve.
+
+## Use
+
+```
+tooldb init    [FILE] [--empty] [--force]     make a new database (Carvepath's starter set, or --empty)
+tooldb list    [FILE] [--group G] [--machine M] [--json]
+tooldb show    [FILE] KEY [--machine M]       one tool in full, with its raw JSON
+tooldb add     [FILE] --name NAME [options]   add a tool
+tooldb edit    [FILE] KEY [options]           change a tool; only the options you give change
+tooldb delete  [FILE] KEY [--machine M]       remove a tool
+tooldb copy    [FILE] KEY [--as NAME] [--group G]   default "NAME copy", in the original's group
+tooldb import  [FILE] OTHER.json [--group G]  merge another database in
+tooldb export  [FILE] OUT.json [--group G] [--tool KEY] [--machine M] [--force]
+tooldb check   [FILE]                         validate without changing; lists warnings
+```
+
+`FILE` defaults to `./carvepath-tools.json`. `KEY` is a tool's id, its name in any case, or its
+number on `--machine` (`7`, `T7`, `#7`); a bare number with no machine resolves when exactly one
+tool carries it. Group names match in any case. Exit codes: 0 success, 1 an error, 2 usage: an
+unknown option (`--diamter`), an option missing its value, or a stray argument (an unquoted
+`--name 6 mm upcut`) stops the command before anything is read or written.
+
+Tool options (`add`, `edit`):
+
+| flag | meaning |
+|---|---|
+| `--name` | tool name (add: required; edit: rename, id unchanged) |
+| `--group` | group to put it in (add: default `Ungrouped`; edit: moves the tool to that group) |
+| `--notes` | free-form notes |
+| `--units mm\|in` | how its sizes are shown (edit: `--no-units` clears) |
+| `--kind` | `end_mill`, `ball_nose`, `bull_nose`, `tapered_ball_nose`, `v_bit`, `drill`, `thread_mill` |
+| `--diameter` | cutting diameter, mm |
+| `--angle` | included angle, degrees |
+| `--tip-diameter` / `--tip-radius` / `--corner-radius` | per-kind geometry, mm |
+| `--flutes` / `--flute-length` | flutes; cutting length, mm |
+| `--cutting` | `material,machine,pass_depth,stepover,rpm,feed,plunge_feed`, repeatable; empty trailing fields take Carvepath's defaults |
+| `--number` | `machine,number`, repeatable; numbers run 1–40, the range Carvepath's panels show, one tool per number on a machine |
+
+Examples:
+
+```sh
+tooldb init shop.json
+tooldb add shop.json --name "6 mm upcut" --group EndMills --diameter 6 --flutes 2 \
+    --cutting "MDF,My router,1.2,0.4,18000,2400,700"
+tooldb edit shop.json T7 --units mm --corner-radius 1.5
+tooldb export shop.json vbits.json --group V-Bits
+tooldb import shop.json second-shop.json
+```
+
+## Guarantees
+
+- **Carvepath's checks run before every write.** Anything the plugin would refuse — duplicate ids,
+  empty names, zero or NaN diameters, zero feeds — is caught here first, and a refused operation
+  never touches the file.
+- **tooldb makes nothing Carvepath would quietly get wrong**, though Carvepath itself accepts it:
+  - V-bit and tapered ball nose angles above 0° and below 180°; drill points above 0°, at most
+    180°;
+  - a V-bit's tip narrower than the bit, a tapered ball nose's tip radius under half the
+    diameter, a bull nose's corner radius at most half;
+  - stepover above 0 and at most 1;
+  - one tool per name (a copy is "NAME copy", an import "NAME (imported)"), and one tool per
+    number on each machine (a copy takes the next free number; an import leaves taken ones off).
+
+  Problems already in a file are left alone until you change that part of the tool, so a file
+  Carvepath wrote never becomes uneditable here; `tooldb check` lists them as warnings.
+- **Writes are atomic and durable**: check, then write a hidden temporary file beside the
+  database, flush it to disk, give it the original's permissions, then rename it into place. An
+  interrupted or refused write never leaves a half-written database where a good one was.
+- **`export` never overwrites by surprise**: not the database being exported, and not an
+  existing file without `--force`.
+- **Fields tooldb doesn't know are kept.** If a newer Carvepath adds fields, a save here writes
+  them back unchanged instead of dropping them.
+- **Output shape matches Carvepath exactly**: pretty JSON, no trailing newline, same field names,
+  same defaults, same id scheme (`6-mm-upcut`, then `-2`, …). Verified byte-for-byte against
+  carvepath 0.2.4's engine in both directions.
+
+## The format, and why it is duplicated
+
+The schema lives in `src/db.rs` and mirrors Carvepath 0.2.4's `crates/engine/src/library.rs`
+field for field, default for default (`ToolKind` from `ops.rs`, `JobUnits` from `setup.rs`).
+This tool is deliberately standalone: it does not depend on the carvepath tree, so the format
+knowledge is duplicated by necessity. If Carvepath ever changes the format, `db.rs` and the
+fixture in `tests/db.rs` change together.
+
+One database file, in outline:
+
+```json
+{
+  "version": 1,
+  "materials": ["MDF"],
+  "machines": ["My router"],
+  "groups": [
+    { "name": "End Mills", "tools": [
+      { "id": "6-mm-upcut", "name": "6 mm upcut", "notes": "",
+        "geometry": { "kind": "end_mill", "diameter": 6.0, "angle_deg": 90.0,
+                      "tip_diameter": 0.0, "tip_radius": 0.0, "corner_radius": 0.0,
+                      "flutes": 2, "flute_length": 0.0 },
+        "cutting": [ { "material": "MDF", "machine": "My router",
+                       "pass_depth": 1.2, "stepover": 0.4,
+                       "rpm": 18000.0, "feed": 2400.0, "plunge_feed": 700.0 } ],
+        "numbers": [ { "machine": "My router", "number": 13 } ],
+        "units": "mm" } ] }
+  ]
+}
+```
+
+`units` is omitted when absent (worked out from the name, as in Carvepath). Toolpaths in
+Carvepath refer to tool *ids*, so ids are never reused or rewritten except when an import would
+collide, and the report says so.
+
+## Tests
+
+```sh
+cargo test                                # unit + end-to-end (real binary, real files)
+cargo clippy --all-targets -- -D warnings
+```
+
+`tests/db.rs` pins the format against a hand-written Carvepath file, and the starter set byte
+for byte against `tests/data/carvepath-starter.json`, written by Carvepath's own engine
+(regenerate it from `carvepath_engine::library::starter().to_text()` when Carvepath's starter
+changes). `tests/cli.rs` drives the actual binary; `tests/server.rs` drives the web API over
+real sockets, cross-site and oversized requests and stale saves included.
+
+## License
+
+Apache-2.0, the same license as Carvepath — see `LICENSE` and `NOTICE`. The UI's logo is
+Carvepath's own Tool Database icon, reused under the same license.

@@ -1,0 +1,466 @@
+//! Unit tests for the format and the operations, without a file or a process involved.
+
+use tooldb::db::{Cutting, Library, Number, ToolKind, Units, VERSION};
+use tooldb::ops::{self, ToolSpec};
+use tooldb::starter::starter;
+
+/// A database exactly as Carvepath writes it, field names and all: this is the compatibility
+/// contract. If Carvepath changes the format, this fixture and db.rs change together.
+const CARVEPATH_FILE: &str = r#"{
+  "version": 1,
+  "materials": ["MDF"],
+  "machines": ["Shapeoko"],
+  "groups": [
+    {
+      "name": "V-Bits",
+      "tools": [
+        {
+          "id": "60-deg-v-bit",
+          "name": "60 deg V-bit",
+          "notes": "1/2 in",
+          "geometry": {
+            "kind": "v_bit",
+            "diameter": 12.7,
+            "angle_deg": 60.0,
+            "tip_diameter": 0.0,
+            "tip_radius": 0.0,
+            "corner_radius": 0.0,
+            "flutes": 2,
+            "flute_length": 11.0
+          },
+          "cutting": [
+            {
+              "material": "MDF",
+              "machine": "Shapeoko",
+              "pass_depth": 1.0,
+              "stepover": 0.2,
+              "rpm": 18000.0,
+              "feed": 1500.0,
+              "plunge_feed": 450.0
+            }
+          ],
+          "numbers": [{ "machine": "Shapeoko", "number": 3 }],
+          "units": "in"
+        }
+      ]
+    }
+  ]
+}"#;
+
+#[test]
+fn reads_a_file_carvepath_writes() {
+    let lib = Library::parse(CARVEPATH_FILE).expect("a carvepath file must parse");
+    assert_eq!(lib.version, VERSION);
+    let (_, t) = lib.tools().next().expect("one tool");
+    assert_eq!(t.id, "60-deg-v-bit");
+    assert_eq!(t.geometry.kind, ToolKind::VBit);
+    assert_eq!(t.units, Some(Units::In));
+    assert_eq!(t.number_on("shapeoko"), Some(3)); // machines compare without case
+    assert_eq!(t.cutting_for("MDF", "Shapeoko").feed, 1500.0);
+}
+
+#[test]
+fn round_trip_keeps_the_document() {
+    let lib = Library::parse(CARVEPATH_FILE).expect("parse");
+    let text = lib.to_text().expect("serialize");
+    let again = Library::parse(&text).expect("re-parse");
+    assert_eq!(lib, again);
+    // Pretty JSON, no trailing newline — what carvepath writes.
+    assert!(!text.ends_with('\n'));
+    assert!(text.contains("\n  \"version\": 1,"));
+}
+
+#[test]
+fn empty_and_partial_files_are_empty_libraries() {
+    assert_eq!(Library::parse("").expect("empty"), Library::default());
+    assert_eq!(Library::parse("   \n ").expect("blank"), Library::default());
+    // A file with only some fields: the rest take their defaults, as in carvepath.
+    let lib = Library::parse(r#"{"groups":[]}"#).expect("partial");
+    assert_eq!(lib.version, VERSION);
+}
+
+#[test]
+fn a_newer_format_is_refused_not_mangled() {
+    let err = Library::parse(r#"{"version": 2}"#).expect_err("must refuse");
+    assert!(err.contains("newer"), "{err}");
+}
+
+#[test]
+fn garbage_is_an_error_not_a_default() {
+    assert!(Library::parse("{ not json").is_err());
+}
+
+#[test]
+fn check_catches_what_carvepath_would_refuse() {
+    let mut lib = starter();
+    assert!(lib.check().is_ok());
+    // Duplicate id.
+    lib.groups[0].tools[1].id = lib.groups[0].tools[0].id.clone();
+    assert!(lib.check().is_err());
+    lib = starter();
+    // Empty name.
+    lib.groups[0].tools[0].name = "  ".into();
+    assert!(lib.check().is_err());
+    lib = starter();
+    // Zero diameter, and NaN, which a plain <= comparison would let through.
+    lib.groups[0].tools[0].geometry.diameter = 0.0;
+    assert!(lib.check().is_err());
+    lib.groups[0].tools[0].geometry.diameter = f64::NAN;
+    assert!(lib.check().is_err());
+    lib = starter();
+    // A cutting row with a zero feed.
+    lib.groups[0].tools[0].cutting[0].feed = 0.0;
+    assert!(lib.check().is_err());
+}
+
+#[test]
+fn starter_matches_carvepaths_starter() {
+    let lib = starter();
+    assert!(lib.check().is_ok(), "the starter set must pass its own checks");
+    assert_eq!(lib.tool_count(), 12);
+    assert_eq!(lib.machines, vec!["My router".to_string()]);
+    assert_eq!(lib.materials.len(), 5);
+    // Ids follow carvepath's scheme: lower-case, dashes, unique.
+    let ids: Vec<String> = lib.tools().map(|(_, t)| t.id.clone()).collect();
+    assert!(ids.iter().all(|id| id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')));
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len());
+    // Numbers run 1..=12 on the one machine, in list order.
+    let numbers: Vec<u32> = lib.tools().map(|(_, t)| t.number_on("My router").expect("numbered")).collect();
+    assert_eq!(numbers, (1..=12).collect::<Vec<_>>());
+    // The tapered ball nose keeps its exact tip radius.
+    let tbn = lib.find("1/16 in tapered ball nose", "").expect("found");
+    assert!((tbn.geometry.tip_radius - 0.79375).abs() < 1e-12);
+}
+
+#[test]
+fn find_resolves_id_name_and_number_like_carvepath() {
+    let lib = starter();
+    let by_id = lib.find("60-deg-v-bit", "").expect("by id");
+    let by_name = lib.find("60 DEG V-BIT", "").expect("by name, any case");
+    let by_number = lib.find("T8", "My router").expect("by number");
+    assert_eq!(by_id.id, by_name.id);
+    assert_eq!(by_id.id, by_number.id);
+    assert!(lib.find("no such tool", "").is_none());
+    // A number with no machine given, or the wrong machine: not found.
+    assert!(lib.find("9", "").is_none());
+}
+
+#[test]
+fn fresh_id_avoids_collisions() {
+    let lib = starter();
+    assert_eq!(lib.fresh_id("60 deg V-bit"), "60-deg-v-bit-2");
+    assert_eq!(lib.fresh_id("Brand New Tool!"), "brand-new-tool");
+    assert_eq!(lib.fresh_id("???"), "tool");
+}
+
+#[test]
+fn cutting_specs_take_defaults_for_empty_fields() {
+    let full = ops::parse_cutting("MDF,Shop,1.2,0.4,18000,2400,700").expect("full");
+    assert_eq!(full.material, "MDF");
+    assert_eq!(full.plunge_feed, 700.0);
+    let partial = ops::parse_cutting("MDF").expect("material only");
+    assert_eq!(partial, Cutting { material: "MDF".into(), ..Cutting::default() });
+    let machine_only = ops::parse_cutting(",Shop").expect("machine only");
+    assert_eq!(machine_only.machine, "Shop");
+    assert!(ops::parse_cutting("MDF,Shop,abc").is_err());
+    assert!(ops::parse_cutting("a,b,c,d,e,f,g,h").is_err());
+}
+
+#[test]
+fn number_specs_stay_in_carvepaths_range() {
+    assert_eq!(ops::parse_number("Shop,7").expect("ok"), Number::new("Shop", 7));
+    assert!(ops::parse_number("Shop,0").is_err());
+    assert!(ops::parse_number("Shop,41").is_err());
+    assert!(ops::parse_number(",7").is_err());
+    assert!(ops::parse_number("Shop").is_err());
+}
+
+#[test]
+fn add_edit_delete_copy_work_on_a_live_library() {
+    let mut lib = Library::default();
+    lib.machines.push("Shop".into());
+    let s = ToolSpec {
+        name: Some("6 mm upcut".into()),
+        diameter: Some(6.0),
+        flutes: Some(2),
+        cutting: vec![ops::parse_cutting("MDF,Shop,1.2,0.4,18000,2400,700").expect("cutting")],
+        ..Default::default()
+    };
+    let id = ops::add(&mut lib, &s).expect("add");
+    assert_eq!(id, "6-mm-upcut");
+    // The one known machine gets the next free number automatically.
+    assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(1));
+    assert_eq!(lib.materials, vec!["MDF".to_string()]);
+
+    // A second tool with the same name is refused.
+    let clash = ToolSpec { name: Some("6 mm upcut".into()), ..Default::default() };
+    assert!(ops::add(&mut lib, &clash).is_err());
+
+    // Edit by name: rename keeps the id; geometry and units change.
+    ops::edit(&mut lib, "6 mm upcut", "", &ToolSpec { name: Some("6 mm upcut 2FL".into()), units: Some(Units::Mm), ..Default::default() }).expect("edit");
+    let t = lib.find(&id, "").expect("still there");
+    assert_eq!(t.name, "6 mm upcut 2FL");
+    assert_eq!(t.units, Some(Units::Mm));
+
+    // Cutting rows given replace all of them.
+    ops::edit(&mut lib, &id, "", &ToolSpec { cutting: vec![Cutting::default()], ..Default::default() }).expect("replace cutting");
+    assert_eq!(lib.find(&id, "").expect("found").cutting, vec![Cutting::default()]);
+
+    // Copy gets a fresh id and a new name.
+    let copy = ops::copy(&mut lib, &id, "", Some("6 mm upcut spare"), Some("Spares")).expect("copy");
+    assert_eq!(copy, "6-mm-upcut-spare");
+    assert_eq!(lib.tool_count(), 2);
+
+    ops::delete(&mut lib, "6 mm upcut spare", "").expect("delete");
+    assert_eq!(lib.tool_count(), 1);
+    assert!(lib.check().is_ok());
+}
+
+#[test]
+fn edit_can_move_a_tool_between_groups_and_replace_numbers() {
+    let mut lib = Library::default();
+    lib.machines.push("Shop".into());
+    let id = ops::add(&mut lib, &ToolSpec { name: Some("Bit".into()), ..Default::default() }).expect("add");
+    assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(1));
+
+    // Move to a new group: the tool leaves the old one, the id stays.
+    ops::edit(&mut lib, &id, "", &ToolSpec { group: Some("Spares".into()), ..Default::default() }).expect("move");
+    let moved = lib.tools().find(|(_, t)| t.id == id).expect("still there");
+    assert_eq!(moved.0.name, "Spares");
+    assert_eq!(lib.groups.len(), 2);
+    assert_eq!(lib.groups[0].tools.len(), 0, "the old group keeps its name but loses the tool");
+
+    // Moving to the group it is already in is a no-op, not a duplicate.
+    ops::edit(&mut lib, &id, "", &ToolSpec { group: Some("Spares".into()), ..Default::default() }).expect("stay");
+    assert_eq!(lib.tool_count(), 1);
+
+    // replace_numbers swaps the whole set; without it, rows merge per machine.
+    ops::edit(&mut lib, &id, "", &ToolSpec { numbers: vec![ops::parse_number("Shop,5").expect("n")], replace_numbers: true, ..Default::default() }).expect("replace");
+    assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(5));
+    ops::edit(&mut lib, &id, "", &ToolSpec { numbers: vec![ops::parse_number("Shop,6").expect("n")], ..Default::default() }).expect("merge");
+    assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(6));
+    assert!(lib.check().is_ok());
+}
+
+#[test]
+fn add_refuses_geometry_carvepath_would_refuse() {
+    let mut lib = Library::default();
+    assert!(ops::add(&mut lib, &ToolSpec { name: Some("x".into()), diameter: Some(0.0), ..Default::default() }).is_err());
+    assert!(ops::add(&mut lib, &ToolSpec { name: Some("x".into()), flutes: Some(0), ..Default::default() }).is_err());
+    assert!(ops::add(&mut lib, &ToolSpec::default()).is_err(), "no name");
+    assert_eq!(lib.tool_count(), 0, "a refused add changes nothing that gets saved");
+}
+
+#[test]
+fn import_gives_colliding_tools_new_ids() {
+    let mut target = starter();
+    let source = starter();
+    let report = ops::import(&mut target, &source, None).expect("import");
+    assert_eq!(report.added, 12);
+    assert_eq!(report.renamed, 12, "every starter id is already taken");
+    assert_eq!(target.tool_count(), 24);
+    assert!(target.check().is_ok());
+    // Materials and machines merge without duplicates.
+    assert_eq!(target.machines, vec!["My router".to_string()]);
+}
+
+#[test]
+fn export_filters_by_group_and_key() {
+    let lib = starter();
+    let all = ops::export(&lib, "", &[], &[]).expect("whole");
+    assert_eq!(all.tool_count(), 12);
+    let by_group = ops::export(&lib, "", &["V-Bits".to_string()], &[]).expect("group");
+    assert_eq!(by_group.tool_count(), 2);
+    let by_key = ops::export(&lib, "My router", &[], &["T1".to_string()]).expect("key");
+    assert_eq!(by_key.tool_count(), 1);
+    assert!(by_key.groups[0].tools[0].name.contains("end mill"));
+    assert!(ops::export(&lib, "", &["Nope".to_string()], &[]).is_err());
+    assert!(ops::export(&lib, "", &[], &["nope".to_string()]).is_err());
+}
+
+#[test]
+fn group_manager_add_and_remove() {
+    let mut lib = Library::parse(CARVEPATH_FILE).expect("parse");
+
+    // Adding a group creates it empty, and it survives a write/read round trip.
+    ops::add_group(&mut lib, "Spares").expect("add");
+    let text = lib.to_text().expect("to_text");
+    let mut lib = Library::parse(&text).expect("reparse");
+    assert!(lib.groups.iter().any(|g| g.name == "Spares" && g.tools.is_empty()));
+
+    // A duplicate in any case, and a blank name, are refused.
+    assert!(ops::add_group(&mut lib, "spares").is_err(), "a case-insensitive duplicate");
+    assert!(ops::add_group(&mut lib, "   ").is_err(), "a blank name");
+
+    // Removing an empty group is clean.
+    ops::remove_group(&mut lib, "Spares").expect("remove");
+    assert!(!lib.groups.iter().any(|g| g.name == "Spares"));
+
+    // Removing a group that holds tools moves them to "Ungrouped" — no cutter is lost.
+    let before = lib.tool_count();
+    ops::remove_group(&mut lib, "V-Bits").expect("remove");
+    assert_eq!(lib.tool_count(), before, "no tool was lost");
+    assert!(!lib.groups.iter().any(|g| g.name == "V-Bits"));
+    let ungrouped = lib.groups.iter().find(|g| g.name == "Ungrouped").expect("Ungrouped appeared");
+    assert_eq!(ungrouped.tools.len(), 1);
+
+    // "Ungrouped" is the landing spot, so it can only go away while empty; unknown names error.
+    assert!(ops::remove_group(&mut lib, "Ungrouped").is_err());
+    assert!(ops::remove_group(&mut lib, "Nope").is_err());
+}
+// ------------------------------------------------------- review fixes, Dec 2026 ----
+
+/// Carvepath's own starter set, written by `carvepath_engine::library::starter().to_text()` at
+/// carvepath main 04e340f (after v0.2.4). Regenerate it from the engine when Carvepath's starter
+/// changes; this pins tooldb's copy byte for byte.
+const CARVEPATH_STARTER: &str = include_str!("data/carvepath-starter.json");
+
+#[test]
+fn starter_is_byte_identical_to_carvepaths() {
+    assert_eq!(starter().to_text().expect("text"), CARVEPATH_STARTER);
+    let back = Library::parse(CARVEPATH_STARTER).expect("parse");
+    assert_eq!(back.to_text().expect("text"), CARVEPATH_STARTER, "Carvepath's file round-trips unchanged");
+}
+
+#[test]
+fn unknown_fields_survive_a_save() {
+    // A newer Carvepath might add fields at any level without bumping the format version.
+    let text = CARVEPATH_FILE
+        .replacen("\"version\": 1,", "\"version\": 1, \"library_note\": \"keep me\",", 1)
+        .replacen("\"name\": \"V-Bits\",", "\"name\": \"V-Bits\", \"colour\": \"#f80\",", 1)
+        .replacen("\"notes\": \"1/2 in\",", "\"notes\": \"1/2 in\", \"maker\": {\"name\": \"Acme\", \"sku\": 42},", 1)
+        .replacen("\"flutes\": 2,", "\"flutes\": 2, \"shank\": 6.35,", 1)
+        .replacen("\"plunge_feed\": 450.0", "\"plunge_feed\": 450.0, \"coolant\": true", 1)
+        .replacen("\"number\": 3 }", "\"number\": 3, \"pocket\": 7 }", 1);
+    let mut lib = Library::parse(&text).expect("parse");
+    ops::edit(&mut lib, "60-deg-v-bit", "", &ToolSpec { notes: Some("edited".into()), ..ToolSpec::default() }).expect("edit");
+    let out: serde_json::Value = serde_json::from_str(&lib.to_text().expect("text")).expect("json");
+    assert_eq!(out["library_note"], "keep me");
+    let g = &out["groups"][0];
+    assert_eq!(g["colour"], "#f80");
+    let t = &g["tools"][0];
+    assert_eq!(t["notes"], "edited");
+    assert_eq!(t["maker"]["sku"], 42);
+    assert_eq!(t["geometry"]["shank"], 6.35);
+    assert_eq!(t["cutting"][0]["coolant"], true);
+    assert_eq!(t["numbers"][0]["pocket"], 7);
+}
+
+fn spec(name: &str) -> ToolSpec {
+    ToolSpec { name: Some(name.into()), ..ToolSpec::default() }
+}
+
+#[test]
+fn impossible_geometry_and_cutting_are_refused() {
+    let mut lib = starter();
+    let bad = [
+        ToolSpec { kind: Some(ToolKind::VBit), angle_deg: Some(0.0), ..spec("a") },
+        ToolSpec { kind: Some(ToolKind::VBit), angle_deg: Some(180.0), ..spec("b") },
+        ToolSpec { kind: Some(ToolKind::VBit), diameter: Some(6.0), tip_diameter: Some(6.0), ..spec("c") },
+        ToolSpec { kind: Some(ToolKind::TaperedBallNose), diameter: Some(6.0), tip_radius: Some(3.0), ..spec("d") },
+        ToolSpec { kind: Some(ToolKind::BullNose), diameter: Some(6.0), corner_radius: Some(3.5), ..spec("e") },
+        ToolSpec { kind: Some(ToolKind::Drill), angle_deg: Some(200.0), ..spec("f") },
+        ToolSpec { flutes: Some(0), ..spec("g") },
+        ToolSpec { cutting: vec![Cutting { stepover: -2.0, ..Cutting::default() }], ..spec("h") },
+        ToolSpec { cutting: vec![Cutting { stepover: 1.5, ..Cutting::default() }], ..spec("i") },
+        ToolSpec { cutting: vec![Cutting { stepover: 0.0, ..Cutting::default() }], ..spec("j") },
+    ];
+    let before = lib.clone();
+    for s in &bad {
+        assert!(ops::add(&mut lib, s).is_err(), "{s:?} should be refused");
+        lib = before.clone();
+    }
+    // The edges that are fine: a bull nose at a full half-diameter corner, a flat 180° drill.
+    ops::add(&mut lib, &ToolSpec { kind: Some(ToolKind::BullNose), diameter: Some(6.0), corner_radius: Some(3.0), ..spec("ok1") }).expect("ok1");
+    ops::add(&mut lib, &ToolSpec { kind: Some(ToolKind::Drill), angle_deg: Some(180.0), ..spec("ok2") }).expect("ok2");
+    assert!(ops::parse_cutting("MDF,R,1,-2").is_err(), "the CLI's spec is checked too");
+}
+
+#[test]
+fn an_old_problem_does_not_block_an_unrelated_edit() {
+    // Carvepath accepts a 0° V-bit and twin names; tooldb mustn't make them uneditable.
+    let mut lib = starter();
+    let id = lib.find("60 deg V-bit", "").expect("v").id.clone();
+    lib.find_mut(&id).expect("v").geometry.angle_deg = 0.0;
+    let twin = lib.find("1/4 in end mill", "").expect("t").clone();
+    lib.groups[0].tools.push(tooldb::db::LibTool { id: "twin".into(), numbers: vec![], ..twin });
+    ops::edit(&mut lib, &id, "", &ToolSpec { notes: Some("n".into()), ..ToolSpec::default() }).expect("notes edit");
+    // The UI sends every field, the unchanged name included.
+    ops::edit(&mut lib, "twin", "", &ToolSpec { name: Some("1/4 in end mill".into()), notes: Some("n".into()), ..ToolSpec::default() })
+        .expect("saving a twin unchanged");
+    // But changing the bad geometry must fix it, and renaming onto a taken name is refused.
+    assert!(ops::edit(&mut lib, &id, "", &ToolSpec { diameter: Some(10.0), ..ToolSpec::default() }).is_err());
+    assert!(ops::edit(&mut lib, "twin", "", &spec("6 mm end mill")).is_err());
+    let w = lib.warnings();
+    assert!(w.iter().any(|w| w.contains("included angle")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("share a name")), "{w:?}");
+}
+
+#[test]
+fn tool_numbers_stay_one_tool_per_number() {
+    let mut lib = starter();
+    // T3 on My router is the 6 mm end mill.
+    let taken = ToolSpec { numbers: vec![Number::new("My router", 3)], ..spec("new") };
+    let err = ops::add(&mut lib, &taken).expect_err("taken");
+    assert!(err.contains("T3 on My router"), "{err}");
+    let two = ToolSpec { numbers: vec![Number::new("My router", 20), Number::new("my router", 21)], ..spec("new") };
+    assert!(ops::add(&mut lib, &two).is_err(), "one number per machine");
+    let mut ok = ToolSpec { numbers: vec![Number::new("My router", 20)], ..spec("new") };
+    ops::add(&mut lib, &ok).expect("free number");
+    ok.numbers = vec![Number::new("My router", 1)];
+    ok.name = None;
+    assert!(ops::edit(&mut lib, "new", "", &ok).is_err(), "edit can't take a taken number either");
+    // Another machine's T3 is fine.
+    ops::edit(&mut lib, "new", "", &ToolSpec { numbers: vec![Number::new("Shapeoko", 3)], ..ToolSpec::default() }).expect("other machine");
+    assert!(lib.warnings().is_empty(), "{:?}", lib.warnings());
+}
+
+#[test]
+fn copy_names_numbers_and_groups_itself() {
+    let mut lib = starter();
+    let id = ops::copy(&mut lib, "T3", "My router", None, None).expect("copy");
+    let c = lib.find(&id, "").expect("copy").clone();
+    assert_eq!(c.name, "6 mm end mill copy");
+    assert_eq!(c.numbers, vec![Number::new("My router", 13)], "the next free number, not T3 again");
+    let group = lib.tools().find(|(_, t)| t.id == id).map(|(g, _)| g.name.clone());
+    assert_eq!(group.as_deref(), Some("End Mills"), "stays in the original's group");
+    let id2 = ops::copy(&mut lib, "T3", "My router", None, Some("spares")).expect("copy 2");
+    assert_eq!(lib.find(&id2, "").expect("c2").name, "6 mm end mill copy 2");
+    assert!(lib.warnings().is_empty(), "{:?}", lib.warnings());
+}
+
+#[test]
+fn import_keeps_names_and_numbers_unique() {
+    let mut lib = starter();
+    let report = ops::import(&mut lib, &starter(), None).expect("import");
+    assert_eq!(report.added, 12);
+    assert_eq!(report.renamed, 12);
+    assert_eq!(report.renamed_names, 12);
+    assert_eq!(report.numbers_dropped, 12);
+    assert!(lib.find("1/4 in end mill (imported)", "").is_some());
+    ops::import(&mut lib, &starter(), None).expect("again");
+    assert!(lib.find("1/4 in end mill (imported 2)", "").is_some());
+    assert!(lib.warnings().is_empty(), "{:?}", lib.warnings());
+}
+
+#[test]
+fn groups_match_in_any_case() {
+    let mut lib = starter();
+    ops::add(&mut lib, &ToolSpec { group: Some("end mills".into()), ..spec("x") }).expect("add");
+    assert_eq!(lib.groups.iter().filter(|g| g.name.eq_ignore_ascii_case("end mills")).count(), 1);
+    let out = ops::export(&lib, "", &["END MILLS".into()], &[]).expect("export");
+    assert_eq!(out.tool_count(), 4);
+}
+
+#[test]
+fn the_editor_can_clear_every_cutting_row() {
+    let mut lib = starter();
+    let s = ToolSpec { cutting: vec![], replace_cutting: true, ..ToolSpec::default() };
+    ops::edit(&mut lib, "T1", "My router", &s).expect("edit");
+    assert!(lib.find("T1", "My router").expect("t").cutting.is_empty());
+    // Without the flag, no rows means "leave them" (the CLI).
+    let mut lib = starter();
+    ops::edit(&mut lib, "T1", "My router", &ToolSpec::default()).expect("edit");
+    assert_eq!(lib.find("T1", "My router").expect("t").cutting.len(), 5);
+}

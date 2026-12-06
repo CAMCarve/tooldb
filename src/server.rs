@@ -1,0 +1,547 @@
+//! The local web UI: a std-only HTTP server bound to 127.0.0.1, serving a single-page app and
+//! a small JSON API. Every mutation goes through the same `ops` functions the CLI uses, so the
+//! UI can never produce a file Carvepath would refuse — and the checks run before every write.
+//!
+//! Binding to 127.0.0.1 keeps other machines out, but not other web pages in the user's own
+//! browser. So every request must name this server in its `Host` (which defeats DNS
+//! rebinding), a request with an `Origin` must come from this server's own page, and every
+//! POST or PUT must say `Content-Type: application/json` (which a cross-site page can only send
+//! after a CORS preflight, and this server answers none).
+//!
+//! The API:
+//!   GET    /api/dbs                    list the databases in the folder
+//!   POST   /api/new                    create one  {"name", "starter"}
+//!   POST   /api/import                 open a picked file {"name", "content"} -> {"name", "imported"}
+//!   DELETE /api/db/NAME                remove the file
+//!   POST   /api/db/NAME/rename         {"name"}                     change the database's file name
+//!   GET    /api/db/NAME                the whole library, as Carvepath writes it (ETag: its version)
+//!   POST   /api/db/NAME/add            add a tool   (ToolSpec)      -> {"id"}
+//!   PUT    /api/db/NAME/tool           edit a tool  {"id", spec}
+//!   POST   /api/db/NAME/delete         {"id"}
+//!   POST   /api/db/NAME/duplicate      {"id", "name"?, "group"?}    -> {"id"}
+//!   POST   /api/db/NAME/group/add      {"name"}                     add an empty group
+//!   POST   /api/db/NAME/group/delete   {"name"}                     remove a group (tools -> Ungrouped)
+//!
+//! A request that changes a database may send `If-Match` with the ETag its page loaded; when
+//! the file has changed since (another tab, the CLI, Carvepath), it is refused with 409 and
+//! nothing is written.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::db::Library;
+use crate::ops::{self, ToolSpec};
+use crate::store;
+
+const INDEX_HTML: &str = include_str!("../ui/index.html");
+const LOGO_SVG: &str = include_str!("../ui/logo.svg");
+
+/// The largest request body accepted. A picked database file is the biggest thing the UI sends;
+/// a few hundred tools are well under 1 MiB.
+pub const MAX_BODY: usize = 8 * 1024 * 1024;
+/// The longest request or header line, and the most header lines.
+const MAX_LINE: u64 = 8 * 1024;
+const MAX_HEADERS: usize = 100;
+/// A connection that sends nothing for this long is dropped.
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One write at a time: two requests changing the same file never interleave their
+/// load-change-save, so neither loses the other's change.
+static WRITE: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Bind, announce, optionally open the browser, then serve until the process dies.
+pub fn run(dir: PathBuf, port: u16, open_browser: bool) -> std::io::Result<()> {
+    if !dir.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no such folder: {}", dir.display())));
+    }
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let addr = listener.local_addr()?;
+    println!("tooldb UI  ->  http://{addr}");
+    println!("databases in  {}", dir.display());
+    if open_browser {
+        open_in_browser(&format!("http://{addr}"));
+    }
+    serve(listener, dir);
+    Ok(())
+}
+
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).status();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(url).status();
+    if !matches!(r, Ok(s) if s.success()) {
+        println!("open {url} in your browser");
+    }
+}
+
+/// The accept loop, one thread per connection. Public so tests can bind port 0 and drive it.
+pub fn serve(listener: TcpListener, dir: PathBuf) {
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let dir = dir.clone();
+        thread::spawn(move || handle(stream, &dir, port));
+    }
+}
+
+// ------------------------------------------------------------------ http ----
+
+struct Request {
+    method: String,
+    /// Path segments, percent-decoded, leading empty segment dropped.
+    segments: Vec<String>,
+    /// Header names in lower case.
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Why a request couldn't be read: an HTTP status and a message.
+struct Refusal(&'static str, String);
+
+fn read_line_limited(reader: &mut impl BufRead, line: &mut String) -> Result<usize, Refusal> {
+    let n = reader
+        .take(MAX_LINE)
+        .read_line(line)
+        .map_err(|e| Refusal("400 Bad Request", format!("unreadable request: {e}")))?;
+    if n as u64 >= MAX_LINE && !line.ends_with('\n') {
+        return Err(Refusal("431 Request Header Fields Too Large", "a request line is too long".into()));
+    }
+    Ok(n)
+}
+
+fn read_request(stream: &TcpStream) -> Result<Request, Refusal> {
+    let clone = stream.try_clone().map_err(|e| Refusal("500 Internal Server Error", e.to_string()))?;
+    let mut reader = BufReader::new(clone);
+    let mut line = String::new();
+    read_line_limited(&mut reader, &mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("/").to_string();
+    let (path, _) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        if read_line_limited(&mut reader, &mut h)? == 0 {
+            break;
+        }
+        let h = h.trim();
+        if h.is_empty() {
+            break;
+        }
+        if headers.len() >= MAX_HEADERS {
+            return Err(Refusal("431 Request Header Fields Too Large", "too many headers".into()));
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    let length = match headers.iter().find(|(k, _)| k == "content-length") {
+        None => 0,
+        Some((_, v)) => v.parse::<usize>().map_err(|_| Refusal("400 Bad Request", "a bad Content-Length".into()))?,
+    };
+    if length > MAX_BODY {
+        return Err(Refusal("413 Content Too Large", format!("the request is over {} MiB", MAX_BODY / (1024 * 1024))));
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).map_err(|e| Refusal("400 Bad Request", format!("the body was cut short: {e}")))?;
+    let segments: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(percent_decode).collect();
+    let body = String::from_utf8(body).map_err(|_| Refusal("400 Bad Request", "the body isn't UTF-8".into()))?;
+    Ok(Request { method, segments, headers, body })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16));
+    while i < bytes.len() {
+        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            _ => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether a `Host` header or an origin's authority names this server: 127.0.0.1 or
+/// localhost, on this port when it gives one.
+fn is_this_server(authority: &str, port: u16) -> bool {
+    let (host, p) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h, Some(p)),
+        _ => (authority, None),
+    };
+    let host_ok = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    host_ok && p.is_none_or(|p| p.parse::<u16>().ok() == Some(port))
+}
+
+/// Refuse anything a web page other than this server's own could have sent.
+fn check_origin(req: &Request, port: u16) -> Result<(), String> {
+    match req.header("host") {
+        Some(h) if is_this_server(h, port) => {}
+        _ => return Err("this server only answers requests addressed to 127.0.0.1 or localhost".into()),
+    }
+    if let Some(origin) = req.header("origin") {
+        let ours = origin.strip_prefix("http://").is_some_and(|a| is_this_server(a, port));
+        if !ours {
+            return Err(format!("requests from {origin} are not accepted"));
+        }
+    }
+    if !req.body.is_empty() || matches!(req.method.as_str(), "POST" | "PUT") {
+        let ct = req.header("content-type").unwrap_or("");
+        let mime = ct.split(';').next().unwrap_or("").trim();
+        if !mime.eq_ignore_ascii_case("application/json") {
+            return Err("requests with a body must be Content-Type: application/json".into());
+        }
+    }
+    Ok(())
+}
+
+fn respond(stream: &mut TcpStream, status: &str, content_type: &str, extra: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n{extra}\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+}
+
+fn json_response(stream: &mut TcpStream, status: &str, extra: &str, value: &serde_json::Value) {
+    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    respond(stream, status, "application/json", extra, &body);
+}
+
+/// An API error: an HTTP status and a message for the user.
+struct ApiError(&'static str, String);
+
+impl From<String> for ApiError {
+    /// The ops' errors are all user errors — a bad field, a clash, a refused change.
+    fn from(m: String) -> Self {
+        ApiError("400 Bad Request", m)
+    }
+}
+
+type ApiResult = Result<serde_json::Value, ApiError>;
+
+fn handle(mut stream: TcpStream, dir: &Path, port: u16) {
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let req = match read_request(&stream) {
+        Ok(r) => r,
+        Err(Refusal(status, msg)) => {
+            json_response(&mut stream, status, "", &serde_json::json!({ "error": msg }));
+            return;
+        }
+    };
+    if let Err(m) = check_origin(&req, port) {
+        json_response(&mut stream, "403 Forbidden", "", &serde_json::json!({ "error": m }));
+        return;
+    }
+    let segs: Vec<&str> = req.segments.iter().map(String::as_str).collect();
+    match (req.method.as_str(), segs.as_slice()) {
+        ("GET", []) => respond(&mut stream, "200 OK", "text/html; charset=utf-8", "", INDEX_HTML.as_bytes()),
+        ("GET", ["logo.svg"]) => respond(&mut stream, "200 OK", "image/svg+xml", "", LOGO_SVG.as_bytes()),
+        ("GET", ["api", "db", name]) => match get_db(dir, name) {
+            Ok((lib, tag)) => json_response(&mut stream, "200 OK", &format!("ETag: \"{tag}\"\r\n"), &lib),
+            Err(ApiError(status, m)) => json_response(&mut stream, status, "", &serde_json::json!({ "error": m })),
+        },
+        _ => {
+            let (status, value) = match route(dir, &req, &segs) {
+                Ok(v) => ("200 OK", v),
+                Err(ApiError(status, m)) => (status, serde_json::json!({ "error": m })),
+            };
+            json_response(&mut stream, status, "", &value);
+        }
+    }
+}
+
+fn body<'a, T: Deserialize<'a>>(req: &'a Request) -> Result<T, ApiError> {
+    serde_json::from_str(&req.body).map_err(|e| ApiError("400 Bad Request", format!("bad request: {e}")))
+}
+
+fn route(dir: &Path, req: &Request, segs: &[&str]) -> ApiResult {
+    let ok = || serde_json::json!({ "ok": true });
+    let if_match = req.header("if-match").map(|v| v.trim().trim_matches('"').to_string());
+    let if_match = if_match.as_deref();
+    match (req.method.as_str(), segs) {
+        ("GET", ["api", "dbs"]) => Ok(list_dbs(dir)?),
+        ("POST", ["api", "new"]) => {
+            let b: NewDb = body(req)?;
+            Ok(serde_json::json!({ "name": create_db(dir, &b.name, b.starter)? }))
+        }
+        ("POST", ["api", "import"]) => {
+            let b: ImportBody = body(req)?;
+            Ok(import_db(dir, &b.name, &b.content)?)
+        }
+        ("PUT", ["api", "db", name, "tool"]) => {
+            let b: EditBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::edit(lib, &b.id, "", &b.spec).map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "add"]) => {
+            let spec: ToolSpec = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::add(lib, &spec).map(|id| serde_json::json!({ "id": id })))
+        }
+        ("POST", ["api", "db", name, "delete"]) => {
+            let b: IdBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::delete(lib, &b.id, "").map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "duplicate"]) => {
+            let b: DupBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| {
+                ops::copy(lib, &b.id, "", b.name.as_deref(), b.group.as_deref()).map(|id| serde_json::json!({ "id": id }))
+            })
+        }
+        ("POST", ["api", "db", name, "group", "add"]) => {
+            let b: NameBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::add_group(lib, &b.name).map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "group", "delete"]) => {
+            let b: NameBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::remove_group(lib, &b.name).map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "rename"]) => {
+            let b: NameBody = body(req)?;
+            let _guard = write_lock();
+            Ok(rename_db(&db_path(dir, name)?, &b.name)?)
+        }
+        ("DELETE", ["api", "db", name]) => {
+            let path = db_path(dir, name)?;
+            let _guard = write_lock();
+            if let Some(tag) = if_match {
+                if current_tag(&path)? != tag {
+                    return Err(changed(&path));
+                }
+            }
+            std::fs::remove_file(&path).map_err(|e| format!("{} can't be deleted: {e}", path.display()))?;
+            Ok(ok())
+        }
+        _ => Err(ApiError("404 Not Found", "no such endpoint".into())),
+    }
+}
+
+// ------------------------------------------------------------------- db ----
+
+#[derive(Deserialize)]
+struct NewDb {
+    name: String,
+    #[serde(default)]
+    starter: bool,
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    name: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct EditBody {
+    id: String,
+    spec: ToolSpec,
+}
+
+#[derive(Deserialize)]
+struct IdBody {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct DupBody {
+    id: String,
+    name: Option<String>,
+    group: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+/// Resolve a database name to a path inside `dir`, or refuse. Names are file names only: no
+/// separators, no dot-dot, must end in .json (the extension is added when missing).
+fn db_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") || name.starts_with('.') {
+        return Err(format!("'{name}' is not a usable database name"));
+    }
+    let name = if name.to_ascii_lowercase().ends_with(".json") { name.to_string() } else { format!("{name}.json") };
+    Ok(dir.join(name))
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("no such database: {}", path.display()),
+        _ => format!("{} can't be read: {e}", path.display()),
+    })
+}
+
+/// A database's library and the fingerprint of the text it was read from.
+fn read_db(path: &Path) -> Result<(Library, String), String> {
+    let text = read_text(path)?;
+    Ok((Library::parse(&text)?, store::fingerprint(&text)))
+}
+
+/// The fingerprint of a database file as it is now, readable or not.
+fn current_tag(path: &Path) -> Result<String, String> {
+    Ok(store::fingerprint(&read_text(path)?))
+}
+
+fn get_db(dir: &Path, name: &str) -> Result<(serde_json::Value, String), ApiError> {
+    let (lib, tag) = read_db(&db_path(dir, name)?)?;
+    let value = serde_json::to_value(&lib).map_err(|e| format!("the database can't be sent: {e}"))?;
+    Ok((value, tag))
+}
+
+fn changed(path: &Path) -> ApiError {
+    ApiError(
+        "409 Conflict",
+        format!(
+            "{} has changed since this page loaded it (another tab, the command line, or Carvepath); nothing was saved",
+            file_name(path)
+        ),
+    )
+}
+
+/// Load, change through `f`, and only write when the change returned Ok — a refused change
+/// never touches the file. With `if_match`, a file that changed since the page read it is
+/// refused instead of overwritten.
+fn with_lib<F>(dir: &Path, name: &str, if_match: Option<&str>, f: F) -> ApiResult
+where
+    F: FnOnce(&mut Library) -> Result<serde_json::Value, String>,
+{
+    let path = db_path(dir, name)?;
+    let _guard = write_lock();
+    let (mut lib, current) = read_db(&path)?;
+    if if_match.is_some_and(|tag| tag != current) {
+        return Err(changed(&path));
+    }
+    let out = f(&mut lib)?;
+    store::save(&path, &lib)?;
+    Ok(out)
+}
+
+fn list_dbs(dir: &Path) -> Result<serde_json::Value, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{} can't be read: {e}", dir.display()))?;
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.') && n.to_ascii_lowercase().ends_with(".json"))
+        .collect();
+    names.sort();
+    let dbs: Vec<serde_json::Value> = names
+        .into_iter()
+        .map(|name| match read_db(&dir.join(&name)) {
+            Ok((lib, _)) => serde_json::json!({ "name": name, "ok": true, "tools": lib.tool_count(), "groups": lib.groups.len() }),
+            Err(e) => serde_json::json!({ "name": name, "ok": false, "error": e }),
+        })
+        .collect();
+    Ok(serde_json::json!({ "dbs": dbs }))
+}
+
+fn create_db(dir: &Path, name: &str, starter: bool) -> Result<String, String> {
+    let path = db_path(dir, name)?;
+    let _guard = write_lock();
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    let lib = if starter { crate::starter::starter() } else { Library::default() };
+    store::save(&path, &lib)?;
+    Ok(file_name(&path))
+}
+
+/// Change a database's file name — which is how the UI shows it and the API addresses it. The
+/// new name goes through the same checks as any other; a clash with a different database is
+/// refused, and renaming onto itself is a harmless no-op.
+fn rename_db(from: &Path, new: &str) -> Result<serde_json::Value, String> {
+    let dir = from.parent().ok_or("can't work out the database folder")?;
+    let to = db_path(dir, new)?;
+    if !from.exists() {
+        return Err(format!("no such database: {}", from.display()));
+    }
+    if to == from {
+        return Ok(serde_json::json!({ "name": file_name(from) }));
+    }
+    // A taken name is a clash — unless it is the same file under a different spelling (a
+    // case-only rename on a case-insensitive filesystem), which is allowed through.
+    if to.exists() && std::fs::canonicalize(&to).ok().as_deref() != std::fs::canonicalize(from).ok().as_deref() {
+        return Err(format!("{} already exists", to.display()));
+    }
+    std::fs::rename(from, &to).map_err(|e| format!("{} can't be renamed: {e}", from.display()))?;
+    Ok(serde_json::json!({ "name": file_name(&to) }))
+}
+
+/// Open a database file picked from anywhere on disk. The picker hands over a file name and its
+/// content; the library folder decides the rest. A file that matches one already in the folder —
+/// the same library, however it was written — simply opens that one, so re-picking a library
+/// never spawns a copy. Anything else joins the folder under a fresh name: an import never
+/// overwrites a database.
+fn import_db(dir: &Path, name: &str, content: &str) -> Result<serde_json::Value, String> {
+    let lib = Library::parse(content)?;
+    lib.check()?;
+    let wanted = lib.to_text()?;
+    let path = db_path(dir, name)?;
+    let _guard = write_lock();
+    if path.exists() {
+        // The same library is already in the folder, perhaps written differently: open it.
+        if let Ok((existing, _)) = read_db(&path) {
+            if existing.to_text()? == wanted {
+                return Ok(serde_json::json!({ "name": file_name(&path), "imported": false }));
+            }
+        }
+        // A different library under a taken name: join the folder under the next free number.
+        let fresh = unique_path(dir, name)?;
+        store::write_text(&fresh, &wanted)?;
+        return Ok(serde_json::json!({ "name": file_name(&fresh), "imported": true }));
+    }
+    store::write_text(&path, &wanted)?;
+    Ok(serde_json::json!({ "name": file_name(&path), "imported": true }))
+}
+
+/// The next free "stem-2.json", "stem-3.json", … A picked name that already carries such a
+/// suffix ("shop-2") gets a fresh number instead of growing another one ("shop-2-2").
+fn unique_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    let base = if name.to_ascii_lowercase().ends_with(".json") { &name[..name.len() - 5] } else { name };
+    let stem = match base.rsplit_once('-') {
+        Some((head, tail)) if !head.is_empty() && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => base,
+    };
+    for i in 2..=999 {
+        let candidate = db_path(dir, &format!("{stem}-{i}"))?;
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!("can't find a free name for '{name}'"))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
