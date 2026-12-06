@@ -1,0 +1,2 @@
+# Byte-for-byte fixtures: never convert line endings (Windows checkouts would add CR).
+tests/data/** -text
