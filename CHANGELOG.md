@@ -3,7 +3,7 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
-## Unreleased
+## 0.1.0
 
 The first release.
 
