@@ -312,7 +312,7 @@ fn group_manager_add_and_remove() {
 // ------------------------------------------------------- review fixes, Dec 2026 ----
 
 /// Carvepath's own starter set, written by `carvepath_engine::library::starter().to_text()` at
-/// carvepath main 04e340f (after v0.2.4). Regenerate it from the engine when Carvepath's starter
+/// carvepath main ab31f81 (tapered ball nose stepover of its tip). Regenerate it from the engine when Carvepath's starter
 /// changes; this pins tooldb's copy byte for byte.
 const CARVEPATH_STARTER: &str = include_str!("data/carvepath-starter.json");
 

@@ -88,7 +88,7 @@ pub fn starter() -> Library {
             vec![(
                 "1/16 in tapered ball nose",
                 Geometry { kind: ToolKind::TaperedBallNose, diameter: 6.35, angle_deg: 7.2, tip_radius: 0.79375, flutes: 2, flute_length: 25.4, ..Geometry::default() },
-                0.08,
+                0.12,
                 "1/32 in tip radius, 3.6 degrees per side, 1/4 in shank",
             )],
         ),

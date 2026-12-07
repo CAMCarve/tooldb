@@ -119,7 +119,8 @@ pub struct Cutting {
     pub machine: String,
     /// Deepest cut per pass, mm.
     pub pass_depth: f64,
-    /// Stepover, a fraction of the diameter.
+    /// Stepover, a fraction of the diameter; a tapered ball nose's, of its ball tip's diameter
+    /// (2 x tip_radius), as Carvepath reads it.
     pub stepover: f64,
     pub rpm: f64,
     /// Feed and plunge rates, mm/min.

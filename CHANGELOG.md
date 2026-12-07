@@ -3,6 +3,13 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
+## Unreleased
+
+- The starter set's 1/16 in tapered ball nose steps over 0.12, following Carvepath: a tapered
+  ball nose's stepover is now a fraction of its ball tip's diameter, not of the taper's wide end
+  (Carvepath releases after 0.2.4). The README, the web UI's Stepover heading and the format notes
+  say so.
+
 ## 0.1.0
 
 The first release.
