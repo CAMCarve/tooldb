@@ -11,7 +11,9 @@
 //! The API:
 //!   GET    /api/dbs                    list the databases in the folder
 //!   POST   /api/new                    create one  {"name", "starter"}
-//!   POST   /api/import                 open a picked file {"name", "content"} -> {"name", "imported"}
+//!   POST   /api/import                 open a picked file {"name", "content"} -> {"name", "imported"};
+//!                                      a Vectric .vtdb comes as {"name", "vtdb": base64}, and the
+//!                                      reply adds "tools" (how many) and "notes" (what was left out)
 //!   DELETE /api/db/NAME                remove the file
 //!   POST   /api/db/NAME/rename         {"name"}                     change the database's file name
 //!   GET    /api/db/NAME                the whole library, as Carvepath writes it (ETag: its version)
@@ -21,6 +23,8 @@
 //!   POST   /api/db/NAME/duplicate      {"id", "name"?, "group"?}    -> {"id"}
 //!   POST   /api/db/NAME/group/add      {"name"}                     add an empty group
 //!   POST   /api/db/NAME/group/delete   {"name"}                     remove a group (tools -> Ungrouped)
+//!   POST   /api/db/NAME/material/add   {"name"}                     add a material
+//!   POST   /api/db/NAME/material/delete {"name"}                    remove one, and its cutting data -> {"rows"}
 //!
 //! A request that changes a database may send `If-Match` with the ETag its page loaded; when
 //! the file has changed since (another tab, the CLI, Carvepath), it is refused with 409 and
@@ -298,7 +302,18 @@ fn route(dir: &Path, req: &Request, segs: &[&str]) -> ApiResult {
         }
         ("POST", ["api", "import"]) => {
             let b: ImportBody = body(req)?;
-            Ok(import_db(dir, &b.name, &b.content)?)
+            match &b.vtdb {
+                Some(data) => {
+                    let bytes = base64(data)?;
+                    let v = crate::vectric::read(&bytes)?;
+                    let (notes, tools) = (v.notes(), v.library.tool_count());
+                    let mut reply = import_db(dir, &b.name, v.library)?;
+                    reply["notes"] = serde_json::json!(notes);
+                    reply["tools"] = serde_json::json!(tools);
+                    Ok(reply)
+                }
+                None => Ok(import_db(dir, &b.name, Library::parse(&b.content)?)?),
+            }
         }
         ("PUT", ["api", "db", name, "tool"]) => {
             let b: EditBody = body(req)?;
@@ -325,6 +340,16 @@ fn route(dir: &Path, req: &Request, segs: &[&str]) -> ApiResult {
         ("POST", ["api", "db", name, "group", "delete"]) => {
             let b: NameBody = body(req)?;
             with_lib(dir, name, if_match, |lib| ops::remove_group(lib, &b.name).map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "material", "add"]) => {
+            let b: NameBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| ops::add_material(lib, &b.name).map(|_| ok()))
+        }
+        ("POST", ["api", "db", name, "material", "delete"]) => {
+            let b: NameBody = body(req)?;
+            with_lib(dir, name, if_match, |lib| {
+                ops::remove_material(lib, &b.name).map(|rows| serde_json::json!({ "ok": true, "rows": rows }))
+            })
         }
         ("POST", ["api", "db", name, "rename"]) => {
             let b: NameBody = body(req)?;
@@ -358,7 +383,12 @@ struct NewDb {
 #[derive(Deserialize)]
 struct ImportBody {
     name: String,
+    /// A Carvepath database's JSON text.
+    #[serde(default)]
     content: String,
+    /// Or a Vectric tool database (.vtdb), base64.
+    #[serde(default)]
+    vtdb: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -502,8 +532,7 @@ fn rename_db(from: &Path, new: &str) -> Result<serde_json::Value, String> {
 /// the same library, however it was written — simply opens that one, so re-picking a library
 /// never spawns a copy. Anything else joins the folder under a fresh name: an import never
 /// overwrites a database.
-fn import_db(dir: &Path, name: &str, content: &str) -> Result<serde_json::Value, String> {
-    let lib = Library::parse(content)?;
+fn import_db(dir: &Path, name: &str, lib: Library) -> Result<serde_json::Value, String> {
     lib.check()?;
     let wanted = lib.to_text()?;
     let path = db_path(dir, name)?;
@@ -540,6 +569,31 @@ fn unique_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
         }
     }
     Err(format!("can't find a free name for '{name}'"))
+}
+
+/// Standard base64 (padding optional, whitespace ignored), as the page's `btoa` writes it.
+fn base64(text: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("the file didn't arrive intact (bad base64)".into()),
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
 }
 
 fn file_name(path: &Path) -> String {

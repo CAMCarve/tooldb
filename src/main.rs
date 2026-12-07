@@ -23,6 +23,10 @@ usage:
                                                 copy a tool (default name: \"NAME copy\";
                                                 default group: the original's)
   tooldb import  [FILE] OTHER.json [--group G]  merge another database in
+  tooldb import  [FILE] TOOLS.vtdb [--group G] [--machine M]
+                                                merge a Vectric (VCarve, Aspire) tool database
+                                                in; --machine M puts its numbers and cutting
+                                                data on your machine M
   tooldb export  [FILE] OUT.json [--group G] [--tool KEY] [--machine M] [--force]
                                                 write a copy, whole or filtered (--force
                                                 replaces an existing OUT.json)
@@ -100,7 +104,7 @@ fn flags_for(command: &str) -> Option<Flags> {
         "edit" => f(&EDIT_VALUES, &["no-units"], 2),
         "delete" | "rm" => f(&["machine"], &[], 2),
         "copy" => f(&["as", "group", "machine"], &[], 2),
-        "import" => f(&["group"], &[], 2),
+        "import" => f(&["group", "machine"], &[], 2),
         "export" => f(&["group", "tool", "machine"], &["force"], 2),
         "check" => f(&[], &[], 1),
         _ => None,
@@ -465,8 +469,25 @@ fn cmd_import(cli: &Cli) -> Result<ExitCode, String> {
         .positionals
         .get(1)
         .ok_or("which file? give the database to import, e.g. `tooldb import shop.json other.json`")?;
-    let other = load(Path::new(other))?;
+    let bytes = std::fs::read(other).map_err(|e| format!("{other} can't be read: {e}"))?;
+    let mut vectric_notes = Vec::new();
+    let other = if tooldb::vectric::is_vtdb(&bytes) {
+        let mut v = tooldb::vectric::read(&bytes).map_err(|e| format!("{other}: {e}"))?;
+        if let Some(m) = cli.get("machine") {
+            v.rename_machines(m);
+        }
+        vectric_notes = v.notes();
+        v.library
+    } else {
+        if cli.get("machine").is_some() {
+            return Err("--machine is for a Vectric .vtdb; a Carvepath database keeps its own machines".into());
+        }
+        Library::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{other}: {e}"))?
+    };
     let report = ops::import(&mut lib, &other, cli.get("group"))?;
+    for n in &vectric_notes {
+        eprintln!("note: {n}");
+    }
     if report.added == 0 {
         println!("nothing to import");
         return Ok(ExitCode::SUCCESS);

@@ -46,13 +46,18 @@ cross-site page can't send without a CORS preflight it never gets). Requests are
 In the browser:
 
 - **Open…** picks a `.json` file from anywhere: one already in the folder simply opens, any
-  other joins the folder under a fresh name — an import never overwrites a library;
+  other joins the folder under a fresh name — an import never overwrites a library. It also
+  takes a Vectric `.vtdb` (see [Vectric tool databases](#vectric-tool-databases)), converted into
+  a new database named after it;
 - create, close, rename (✏ next to the name), and delete databases from the title bar, which
   also shows the open one's name;
 - search the tools, then add, edit, duplicate, and delete — geometry, cutting rows, tool
   numbers, group, notes, and display units;
-- ⚙ Setup manages group names: add empty groups, or remove a group — its tools move to
-  "Ungrouped", cutters are never deleted with a label;
+- ⚙ Setup opens a menu of managers, each its own dialog:
+  - Tool groups: add empty tool groups, or remove one — its tools move to "Ungrouped", cutters are
+    never deleted with a label;
+  - Materials, the list Carvepath offers for a job: add one, or remove one along with every
+    tool's cutting data for it (the tools stay);
 - every save runs Carvepath's own checks first, and a refused change never touches the file;
 - a save from a page whose copy is out of date (the file changed in another tab, from the CLI,
   or in Carvepath) is refused rather than overwriting the newer file, and the page offers to
@@ -73,6 +78,8 @@ tooldb edit    [FILE] KEY [options]           change a tool; only the options yo
 tooldb delete  [FILE] KEY [--machine M]       remove a tool
 tooldb copy    [FILE] KEY [--as NAME] [--group G]   default "NAME copy", in the original's group
 tooldb import  [FILE] OTHER.json [--group G]  merge another database in
+tooldb import  [FILE] TOOLS.vtdb [--group G] [--machine M]
+                                              merge a Vectric tool database in (see below)
 tooldb export  [FILE] OUT.json [--group G] [--tool KEY] [--machine M] [--force]
 tooldb check   [FILE]                         validate without changing; lists warnings
 ```
@@ -109,6 +116,34 @@ tooldb edit shop.json T7 --units mm --corner-radius 1.5
 tooldb export shop.json vbits.json --group V-Bits
 tooldb import shop.json second-shop.json
 ```
+
+## Vectric tool databases
+
+A VCarve or Aspire (version 11 and later) tool database, a `.vtdb` file, can come into tooldb two
+ways: **Open…** in the web UI makes a new database from it, and `tooldb import shop.json
+tools.vtdb --machine "My router"` merges it into one you have. `--machine` puts the Vectric
+machine's tool numbers and cutting data on your Carvepath machine; without it they stay on the
+Vectric machine's name (`ShopBot`, say), which Carvepath's Tool Database panel can pick.
+
+What comes over:
+
+- The folder tree becomes tool groups, named by their path (`Imperial / V-Bits`).
+- Ball nose, end mill, radiused end mill (a bull nose), V-bit, engraving (a V-bit with a flat
+  tip), tapered ball nose and drill. Vectric gives an engraving tool's and a tapered ball nose's
+  angle as the half angle; Carvepath's is the included angle, so it is doubled.
+- Names, filling in Vectric's name templates (`{Tool Type} ({Diameter|F}{Units Short})` becomes
+  `End Mill (1/4")`), and notes. A name used twice gets "(2)".
+- Cutting data per material and machine, converted to mm and mm/min from whichever units Vectric
+  kept it in, with the stepover as a fraction of the diameter (a tapered ball nose's: of its ball
+  tip). Vectric's data for no particular material becomes data for any material.
+- Tool numbers per machine. Vectric lets two tools share a number; Carvepath finds only the
+  first, so a later tool with a taken number keeps none.
+- Every material, and the machines the tools use.
+
+What doesn't, and is listed after the import: form tools and diamond drags (Carvepath can't cut
+with them), cutting rows missing a feed, speed or pass depth, and repeated tool numbers. A row
+with no stepover gets 0.4. tooldb reads the SQLite file itself (`src/sqlite.rs`, read-only), so
+the wasm build imports too.
 
 ## Guarantees
 

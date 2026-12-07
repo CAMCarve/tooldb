@@ -23,6 +23,19 @@ fn start(dir: PathBuf) -> u16 {
     port
 }
 
+/// Standard base64, as the page's `btoa` writes it.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { A[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
 fn req(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     use std::net::TcpStream;
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -160,6 +173,25 @@ fn the_whole_ui_flow_over_http() {
         "the moved tool is safe in Ungrouped"
     );
 
+    // Material manager: add one, refuse a duplicate, and remove one in use, which takes its
+    // cutting data with it but leaves the tools.
+    let (status, body) = req(port, "POST", "/api/db/shop/material/add", Some(r#"{"name":"Corian"}"#));
+    assert_eq!(status, 200, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    assert!(lib["materials"].as_array().expect("materials").iter().any(|m| m == "Corian"));
+    let (status, body) = req(port, "POST", "/api/db/shop/material/add", Some(r#"{"name":"corian"}"#));
+    assert_eq!(status, 400);
+    assert!(body.contains("already"), "{body}");
+    let (status, body) = req(port, "POST", "/api/db/shop/material/delete", Some(r#"{"name":"MDF"}"#));
+    assert_eq!(status, 200, "{body}");
+    let removed: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert!(removed["rows"].as_u64().expect("rows") > 0, "{body}");
+    let lib = get_json(port, "/api/db/shop");
+    assert!(!lib["materials"].as_array().expect("materials").iter().any(|m| m == "MDF"));
+    assert_eq!(find_tool(&lib, "6-mm-upcut")["cutting"].as_array().expect("cutting").len(), 0);
+    let (status, _) = req(port, "POST", "/api/db/shop/material/delete", Some(r#"{"name":"MDF"}"#));
+    assert_eq!(status, 400, "already gone");
+
     // Delete the tool and the database itself.
     let (status, _) = req(port, "POST", "/api/db/shop/delete", Some(r#"{"id":"6-mm-upcut"}"#));
     assert_eq!(status, 200);
@@ -236,6 +268,21 @@ fn the_file_picker_import_flow() {
         Some(&serde_json::json!({ "name": "junk", "content": "{ not json" }).to_string()));
     assert_eq!(status, 400);
     assert!(!dir.join("junk.json").exists());
+
+    // A Vectric .vtdb comes as base64 and becomes a new database, with notes on what was left out.
+    let vtdb = include_bytes!("data/vectric-sample.vtdb");
+    let v_req = serde_json::json!({ "name": "vectric", "vtdb": base64(vtdb) }).to_string();
+    let (status, body) = req(port, "POST", "/api/import", Some(&v_req));
+    assert_eq!(status, 200, "{body}");
+    let r: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(r["name"], "vectric.json");
+    assert_eq!(r["tools"], 7);
+    assert!(r["notes"][0].as_str().expect("note").contains("form tool"), "{body}");
+    let lib = get_json(port, "/api/db/vectric");
+    assert_eq!(lib["machines"][0], "Test Router");
+    let (status, _) = req(port, "POST", "/api/import", Some(&serde_json::json!({ "name": "bad", "vtdb": "!!" }).to_string()));
+    assert_eq!(status, 400);
+    assert!(!dir.join("bad.json").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

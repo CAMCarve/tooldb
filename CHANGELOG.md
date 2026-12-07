@@ -3,6 +3,16 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
+## Unreleased
+
+- Import Vectric tool databases (`.vtdb`, VCarve and Aspire 11 and later): **Open…** in the web
+  UI converts one into a new database, and `tooldb import FILE TOOLS.vtdb [--machine M]` merges
+  one in. Groups, names, geometry, cutting data and tool numbers come over, converted to
+  Carvepath's units; form tools and diamond drags are left out and listed.
+- The web UI's ⚙ Setup is a menu of managers, each its own dialog: Tool groups, and the new
+  Materials, which adds a material or removes one with every tool's cutting data for it (the
+  tools stay). The API has `material/add` and `material/delete`.
+
 ## 0.1.2
 
 - The starter set has its own speeds and feeds for each tool and material, following Carvepath:

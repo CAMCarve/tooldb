@@ -10,5 +10,7 @@ pub mod ops;
 // The web UI server needs TCP sockets, which wasm32-wasip2 has no way to open; it is native-only.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
+pub mod sqlite;
 pub mod starter;
 pub mod store;
+pub mod vectric;

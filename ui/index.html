@@ -119,16 +119,22 @@ dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 13px;
 dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
 .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
-/* ---- setup dialog: group manager ---- */
+/* ---- setup dialog: group and material managers ---- */
 .grow { display: flex; align-items: center; gap: 10px; padding: 7px 2px; border-bottom: 1px solid var(--line); }
 .grow:last-child { border-bottom: none; }
 .grow .gname { flex: 1; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grow .gcount { color: var(--dim); font-size: 12px; white-space: nowrap; }
-#dlgSetup { min-width: 380px; }
-#dlgSetup .hint { color: var(--dim); font-size: 12px; margin: 12px 0 14px; }
+.manager { min-width: 380px; }
+.manager .hint { color: var(--dim); font-size: 12px; margin: 12px 0 14px; }
+#setupMenu { position: fixed; z-index: 40; min-width: 180px; padding: 5px; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+#setupMenu[hidden] { display: none; }
+#setupMenu .mhead { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 5px 10px 4px; }
+#setupMenu button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 7px 10px; border-radius: 6px; }
+#setupMenu button:hover, #setupMenu button:focus { background: var(--line); outline: none; }
 .dlgadd { display: flex; gap: 8px; }
 .dlgadd input { flex: 1; }
-#groupList { max-height: 40vh; overflow-y: auto; }
+#groupList, #materialList { max-height: 28vh; overflow-y: auto; }
 #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column;
   gap: 8px; z-index: 50; max-width: 420px; }
 .toast { background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--ok);
@@ -145,7 +151,7 @@ dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
     <div class="brand">
       <img src="/logo.svg" alt="Carvepath tool database logo">
       <div class="word">tooldb<span>Carvepath tool libraries</span></div>
-      <button id="btnSetup" class="icon gear" title="Setup">⚙</button>
+      <button id="btnSetup" class="icon gear" title="Setup" aria-haspopup="menu" aria-expanded="false">⚙</button>
     </div>
     <input id="search" type="search" placeholder="Search tools…" autocomplete="off">
     <div id="toolList"></div>
@@ -157,8 +163,8 @@ dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
     <div class="topbar">
       <div class="dbtitle"><span id="dbTitle"></span><input id="dbRename" hidden autocomplete="off" spellcheck="false"><span id="dbSub"></span><button id="btnRenameDb" class="icon" title="Rename database" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button></div>
       <div class="topactions">
-        <input type="file" id="fileOpen" accept=".json,application/json" hidden>
-        <button id="btnOpenDb" class="primary" title="Open a database file">Open…</button>
+        <input type="file" id="fileOpen" accept=".json,.vtdb,application/json" hidden>
+        <button id="btnOpenDb" class="primary" title="Open a database file: a Carvepath .json, or a Vectric .vtdb to convert">Open…</button>
         <button id="btnNewDb" class="icon" title="New database">＋</button>
         <button id="btnDelDb" class="icon danger" title="Delete this database">🗑</button>
         <button id="btnCloseDb" title="Close this database">Close</button>
@@ -178,16 +184,34 @@ dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
   </div>
 </dialog>
 
-<dialog id="dlgSetup">
-  <h3>Setup — groups</h3>
+<div id="setupMenu" role="menu" hidden>
+  <div class="mhead">Setup</div>
+  <button role="menuitem" data-manager="dlgGroups">Tool groups…</button>
+  <button role="menuitem" data-manager="dlgMaterials">Materials…</button>
+</div>
+
+<dialog id="dlgGroups" class="manager">
+  <h3>Tool groups</h3>
   <div id="groupList"></div>
-  <p class="hint">Adding a group creates it empty, ready for tools. Removing a group moves its
+  <p class="hint">Adding a tool group creates it empty, ready for tools. Removing a tool group moves its
   tools to “Ungrouped” — cutters are never deleted here.</p>
   <div class="dlgadd">
-    <input id="newGroupName" placeholder="New group name" autocomplete="off">
-    <button id="btnAddGroup" class="primary">Add group</button>
+    <input id="newGroupName" placeholder="New tool group name" autocomplete="off">
+    <button id="btnAddGroup" class="primary">Add tool group</button>
   </div>
-  <div class="dlgbtns"><button id="btnCloseSetup">Done</button></div>
+  <div class="dlgbtns"><button class="btnDone">Done</button></div>
+</dialog>
+
+<dialog id="dlgMaterials" class="manager">
+  <h3>Materials</h3>
+  <div id="materialList"></div>
+  <p class="hint">These are the materials Carvepath offers for a job. Removing a material also
+  removes every tool's cutting data for it; the tools themselves stay.</p>
+  <div class="dlgadd">
+    <input id="newMaterialName" placeholder="New material name" autocomplete="off">
+    <button id="btnAddMaterial" class="primary">Add material</button>
+  </div>
+  <div class="dlgbtns"><button class="btnDone">Done</button></div>
 </dialog>
 
 <div id="toasts"></div>
@@ -246,12 +270,12 @@ async function fetchDb(name) {
 const enc = encodeURIComponent;
 const dbUrl = (name) => `/api/db/${enc(name)}`;
 
-function toast(msg, isErr) {
+function toast(msg, isErr, ms) {
   const t = document.createElement("div");
   t.className = "toast" + (isErr ? " err" : "");
   t.textContent = msg;
   $("#toasts").appendChild(t);
-  setTimeout(() => t.remove(), isErr ? 8000 : 3500);
+  setTimeout(() => t.remove(), ms || (isErr ? 8000 : 3500));
 }
 
 // ---------------------------------------------------------------- state ----
@@ -368,7 +392,7 @@ function renderAll() {
 
 // The open database's name is the title across the top, mirrored in the browser tab.
 function renderTopbar() {
-  const sub = db ? `(${toolCount()} ${toolCount() === 1 ? "tool" : "tools"} · ${db.groups.length} ${db.groups.length === 1 ? "group" : "groups"})`
+  const sub = db ? `(${toolCount()} ${toolCount() === 1 ? "tool" : "tools"} · ${db.groups.length} ${db.groups.length === 1 ? "tool group" : "tool groups"})`
     : dbError ? "(couldn't open)"
     : dbName ? "(loading…)"
     : "";
@@ -489,7 +513,7 @@ function editorHtml(t, groupName) {
       <div class="rows" id="numRows">${numRows}</div>
       <h3 class="mt">Details</h3>
       <div class="frow">
-        <label class="f">Group<select id="f-group">${groupOptionsHtml(groupName)}</select></label>
+        <label class="f">Tool group<select id="f-group">${groupOptionsHtml(groupName)}</select></label>
         <label class="f">Units shown in<select id="f-units">
           <option value="auto"${unit === "auto" ? " selected" : ""}>Auto — from the name</option>
           <option value="mm"${unit === "mm" ? " selected" : ""}>Millimetres</option>
@@ -664,20 +688,18 @@ async function duplicateTool() {
 // -------------------------------------------------------------- setup ----
 const UNGROUPED = "Ungrouped"; // ops::DEFAULT_GROUP — where a removed group's tools land
 
-function renderSetup() {
-  const list = $("#groupList");
-  if (!db) { list.innerHTML = `<div class="none">No database selected.</div>`; return; }
-  list.innerHTML = db.groups.map((g) => `
+function renderGroups() {
+  $("#groupList").innerHTML = db.groups.map((g) => `
     <div class="grow" data-name="${esc(g.name)}">
       <span class="gname">${esc(g.name)}</span>
       <span class="gcount">${g.tools.length} ${g.tools.length === 1 ? "tool" : "tools"}</span>
-      <button class="rowdel growdel" title="Remove group">✕</button>
-    </div>`).join("") || `<div class="none">No groups yet.</div>`;
+      <button class="rowdel growdel" title="Remove tool group">✕</button>
+    </div>`).join("") || `<div class="none">No tool groups yet.</div>`;
 }
 
 async function addGroup() {
   const name = $("#newGroupName").value.trim();
-  if (!name) { toast("Give the group a name.", true); return; }
+  if (!name) { toast("Give the tool group a name.", true); return; }
   // The reload after the change re-renders the editor, so guard unsaved edits like everywhere else.
   if (!confirmDiscard()) return;
   try {
@@ -685,8 +707,8 @@ async function addGroup() {
     $("#newGroupName").value = "";
     dirty = false;
     await reload(selected);
-    renderSetup();
-    toast(`Added group ${name}`);
+    renderGroups();
+    toast(`Added tool group ${name}`);
   } catch (e) { if (!(await onConflict(e))) toast(String(e.message || e), true); }
 }
 
@@ -694,21 +716,77 @@ async function removeGroup(row) {
   const name = row.dataset.name;
   const n = db.groups.find((g) => g.name === name)?.tools.length || 0;
   if (n > 0 && name === UNGROUPED) {
-    toast(`'${UNGROUPED}' is where removed groups' tools land — move its ${n} ${n === 1 ? "tool" : "tools"} elsewhere first.`, true);
+    toast(`'${UNGROUPED}' is where removed tool groups' tools land — move its ${n} ${n === 1 ? "tool" : "tools"} elsewhere first.`, true);
     return;
   }
   const msg = n > 0
-    ? `Remove group '${name}'? Its ${n} ${n === 1 ? "tool" : "tools"} will move to '${UNGROUPED}'.`
-    : `Remove empty group '${name}'?`;
+    ? `Remove tool group '${name}'? Its ${n} ${n === 1 ? "tool" : "tools"} will move to '${UNGROUPED}'.`
+    : `Remove empty tool group '${name}'?`;
   if (!confirm(msg)) return;
   if (!confirmDiscard()) return;
   try {
     await change("POST", "/group/delete", { name });
     dirty = false;
     await reload(selected);
-    renderSetup();
-    toast(`Removed group ${name}`);
+    renderGroups();
+    toast(`Removed tool group ${name}`);
   } catch (e) { if (!(await onConflict(e))) toast(String(e.message || e), true); }
+}
+
+// Cutting-data rows naming a material, in any case: ops::material_uses.
+const materialUses = (name) => {
+  const m = name.toLowerCase();
+  let n = 0;
+  for (const g of db?.groups || []) for (const t of g.tools) for (const c of t.cutting || []) if ((c.material || "").toLowerCase() === m) n++;
+  return n;
+};
+const rowsWord = (n) => `${n} cutting data ${n === 1 ? "row" : "rows"}`;
+
+function renderMaterials() {
+  $("#materialList").innerHTML = (db.materials || []).map((m) => `
+    <div class="grow" data-name="${esc(m)}">
+      <span class="gname">${esc(m)}</span>
+      <span class="gcount">${rowsWord(materialUses(m))}</span>
+      <button class="rowdel mrowdel" title="Remove material">✕</button>
+    </div>`).join("") || `<div class="none">No materials yet.</div>`;
+}
+
+async function addMaterial() {
+  const name = $("#newMaterialName").value.trim();
+  if (!name) { toast("Give the material a name.", true); return; }
+  if (!confirmDiscard()) return;
+  try {
+    await change("POST", "/material/add", { name });
+    $("#newMaterialName").value = "";
+    dirty = false;
+    await reload(selected);
+    renderMaterials();
+    toast(`Added material ${name}`);
+  } catch (e) { if (!(await onConflict(e))) toast(String(e.message || e), true); }
+}
+
+async function removeMaterial(row) {
+  const name = row.dataset.name;
+  const n = materialUses(name);
+  const msg = n > 0
+    ? `Remove material '${name}'? Its ${rowsWord(n)} will be deleted from the tools that have them.`
+    : `Remove material '${name}'?`;
+  if (!confirm(msg)) return;
+  if (!confirmDiscard()) return;
+  try {
+    await change("POST", "/material/delete", { name });
+    dirty = false;
+    await reload(selected);
+    renderMaterials();
+    toast(`Removed material ${name}`);
+  } catch (e) { if (!(await onConflict(e))) toast(String(e.message || e), true); }
+}
+
+// Bytes to base64, in chunks: one String.fromCharCode call per byte overflows the stack.
+function toBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 // ---------------------------------------------------------- wiring ----
@@ -721,11 +799,22 @@ $("#fileOpen").addEventListener("change", async () => {
   input.value = ""; // picking the same file again must still fire change
   if (!file) return;
   try {
-    const content = await file.text();
-    const r = await call("POST", "/api/import", { name: file.name.replace(/\.json$/i, ""), content });
+    // A Vectric tool database is an SQLite file: it goes as base64, and becomes a new
+    // Carvepath database named after it.
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const vectric = /\.vtdb$/i.test(file.name) || new TextDecoder().decode(head).startsWith("SQLite format 3");
+    const name = file.name.replace(/\.(json|vtdb)$/i, "");
+    const body = vectric ? { name, vtdb: toBase64(new Uint8Array(await file.arrayBuffer())) } : { name, content: await file.text() };
+    const r = await call("POST", "/api/import", body);
     await refreshDbs();
     await loadDb(r.name);
-    if (dbName === r.name) toast(r.imported ? `Imported ${baseName(r.name)} into the library` : `Opened ${baseName(r.name)}`);
+    if (dbName !== r.name) return;
+    if (vectric) {
+      toast(`Converted ${file.name}: ${r.tools} ${r.tools === 1 ? "tool" : "tools"} in ${baseName(r.name)}`);
+      for (const n of r.notes || []) toast(n.length > 400 ? n.slice(0, 400) + "…" : n, false, 15000);
+    } else {
+      toast(r.imported ? `Imported ${baseName(r.name)} into the library` : `Opened ${baseName(r.name)}`);
+    }
   } catch (e) { toast(String(e.message || e), true); }
 });
 $("#btnCloseDb").addEventListener("click", closeDb);
@@ -780,14 +869,49 @@ $("#btnDelDb").addEventListener("click", async () => {
     toast(`Deleted ${baseName(gone)}`);
   } catch (e) { toast(String(e.message || e), true); }
 });
-$("#btnSetup").addEventListener("click", () => {
+// The gear opens a menu of managers; each manager is a dialog of its own.
+const MANAGERS = { dlgGroups: renderGroups, dlgMaterials: renderMaterials };
+function setupMenu(open) {
+  const menu = $("#setupMenu"), btn = $("#btnSetup");
+  menu.hidden = !open;
+  btn.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  const r = btn.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+  menu.querySelector("button")?.focus();
+}
+$("#btnSetup").addEventListener("click", (e) => {
+  e.stopPropagation();
   if (!db) { toast("Create or pick a database first.", true); return; }
-  renderSetup();
-  $("#dlgSetup").showModal();
+  setupMenu($("#setupMenu").hidden);
 });
-$("#btnCloseSetup").addEventListener("click", () => $("#dlgSetup").close());
+$("#setupMenu").addEventListener("click", (e) => {
+  const item = e.target.closest("[data-manager]");
+  if (!item) return;
+  setupMenu(false);
+  if (!db) return;
+  MANAGERS[item.dataset.manager]();
+  $("#" + item.dataset.manager).showModal();
+});
+$("#setupMenu").addEventListener("keydown", (e) => {
+  const items = [...$("#setupMenu").querySelectorAll("button")];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); setupMenu(false); $("#btnSetup").focus(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+});
+document.addEventListener("click", (e) => { if (!e.target.closest("#setupMenu")) setupMenu(false); });
+window.addEventListener("resize", () => setupMenu(false));
+for (const b of document.querySelectorAll(".manager .btnDone")) b.addEventListener("click", () => b.closest("dialog").close());
 $("#btnAddGroup").addEventListener("click", addGroup);
 $("#newGroupName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addGroup(); } });
+$("#btnAddMaterial").addEventListener("click", addMaterial);
+$("#newMaterialName").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addMaterial(); } });
+$("#materialList").addEventListener("click", (e) => {
+  const del = e.target.closest(".mrowdel");
+  if (del) removeMaterial(del.closest(".grow"));
+});
 $("#groupList").addEventListener("click", (e) => {
   const del = e.target.closest(".growdel");
   if (del) removeGroup(del.closest(".grow"));

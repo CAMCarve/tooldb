@@ -284,3 +284,20 @@ fn import_reports_what_it_changed() {
     let (_, out, _) = t.run(&["check", "a.json"]);
     assert!(!out.contains("warning"), "{out}");
 }
+
+#[test]
+fn import_a_vectric_database_onto_my_machine() {
+    let t = Temp::new("vtdb");
+    std::fs::write(t.0.join("tools.vtdb"), include_bytes!("data/vectric-sample.vtdb")).expect("write");
+    let (ok, _, err) = t.run(&["init", "shop.json", "--empty"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = t.run(&["import", "shop.json", "tools.vtdb", "--machine", "My router"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("imported 7 tools"), "{out}");
+    assert!(err.contains("form tool"), "the left-out tool is reported: {err}");
+    let (ok, out, _) = t.run(&["show", "shop.json", "T3", "--machine", "My router"]);
+    assert!(ok && out.contains("1/4\" Upcut"), "{out}");
+    // --machine is only for a Vectric file.
+    let (ok, _, err) = t.run(&["import", "shop.json", "shop.json", "--machine", "X"]);
+    assert!(!ok && err.contains("--machine"), "{err}");
+}

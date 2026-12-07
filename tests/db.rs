@@ -309,6 +309,33 @@ fn group_manager_add_and_remove() {
     assert!(ops::remove_group(&mut lib, "Ungrouped").is_err());
     assert!(ops::remove_group(&mut lib, "Nope").is_err());
 }
+
+#[test]
+fn material_manager_add_and_remove() {
+    let mut lib = Library::parse(CARVEPATH_FILE).expect("parse");
+    let tools = lib.tool_count();
+    let rows = ops::material_uses(&lib, "MDF");
+    assert!(rows > 0, "the fixture has MDF cutting data");
+
+    // Adding a material lists it with no cutting data, and it survives a round trip.
+    ops::add_material(&mut lib, " Acrylic ").expect("add");
+    let mut lib = Library::parse(&lib.to_text().expect("to_text")).expect("reparse");
+    assert_eq!(lib.materials, ["MDF", "Acrylic"]);
+    assert_eq!(ops::material_uses(&lib, "Acrylic"), 0);
+
+    // A duplicate in any case, and a blank name, are refused.
+    assert!(ops::add_material(&mut lib, "mdf").is_err(), "a case-insensitive duplicate");
+    assert!(ops::add_material(&mut lib, "  ").is_err(), "a blank name");
+
+    // Removing an unused material is clean; removing a used one takes its cutting data with it,
+    // in any case, but never a tool.
+    assert_eq!(ops::remove_material(&mut lib, "Acrylic").expect("remove"), 0);
+    assert_eq!(ops::remove_material(&mut lib, "mdf").expect("remove"), rows);
+    assert!(lib.materials.is_empty());
+    assert_eq!(ops::material_uses(&lib, "MDF"), 0);
+    assert_eq!(lib.tool_count(), tools, "no tool was lost");
+    assert!(ops::remove_material(&mut lib, "Nope").is_err());
+}
 // ------------------------------------------------------- review fixes, Dec 2026 ----
 
 /// Carvepath's own starter set, written by `carvepath_engine::library::starter().to_text()` at

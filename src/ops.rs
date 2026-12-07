@@ -356,10 +356,10 @@ pub fn copy(lib: &mut Library, key: &str, machine: &str, as_name: Option<&str>, 
 pub fn add_group(lib: &mut Library, name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("a group needs a name".into());
+        return Err("a tool group needs a name".into());
     }
     if lib.groups.iter().any(|g| g.name.eq_ignore_ascii_case(name)) {
-        return Err(format!("a group named '{name}' is already in the database"));
+        return Err(format!("a tool group named '{name}' is already in the database"));
     }
     lib.group_mut(name);
     lib.check()
@@ -373,11 +373,11 @@ pub fn remove_group(lib: &mut Library, name: &str) -> Result<(), String> {
         .groups
         .iter()
         .position(|g| g.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no group named '{name}'"))?;
+        .ok_or_else(|| format!("no tool group named '{name}'"))?;
     if lib.groups[idx].name.eq_ignore_ascii_case(DEFAULT_GROUP) && !lib.groups[idx].tools.is_empty() {
         return Err(format!(
-            "'{DEFAULT_GROUP}' is where a removed group's tools land, so it can only be removed while empty; \
-             move its {} tool(s) to another group first",
+            "'{DEFAULT_GROUP}' is where a removed tool group's tools land, so it can only be removed while empty; \
+             move its {} tool(s) to another tool group first",
             lib.groups[idx].tools.len()
         ));
     }
@@ -386,6 +386,48 @@ pub fn remove_group(lib: &mut Library, name: &str) -> Result<(), String> {
         lib.group_mut(DEFAULT_GROUP).tools.extend(removed.tools);
     }
     lib.check()
+}
+
+/// How many cutting-data rows name `material` (any case), across every tool.
+pub fn material_uses(lib: &Library, material: &str) -> usize {
+    lib.tools().map(|(_, t)| t.cutting.iter().filter(|c| c.material.eq_ignore_ascii_case(material)).count()).sum()
+}
+
+/// Add a material by name. The list is what Carvepath's Tool Database panel offers as the job's
+/// Material, so a material can be listed before any tool has cutting data for it.
+pub fn add_material(lib: &mut Library, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a material needs a name".into());
+    }
+    if lib.materials.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+        return Err(format!("a material named '{name}' is already in the database"));
+    }
+    lib.materials.push(name.to_string());
+    lib.check()
+}
+
+/// Remove a material by name, with every tool's cutting data for it: rows for a material that
+/// isn't listed could no longer be picked in Carvepath. Returns how many rows went. Tools
+/// themselves are never removed, even one left with no cutting data.
+pub fn remove_material(lib: &mut Library, name: &str) -> Result<usize, String> {
+    let name = name.trim();
+    let idx = lib
+        .materials
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("no material named '{name}'"))?;
+    let removed = lib.materials.remove(idx);
+    let mut rows = 0;
+    for g in &mut lib.groups {
+        for t in &mut g.tools {
+            let before = t.cutting.len();
+            t.cutting.retain(|c| !c.material.eq_ignore_ascii_case(&removed));
+            rows += before - t.cutting.len();
+        }
+    }
+    lib.check()?;
+    Ok(rows)
 }
 
 /// What an import did, for the summary line.
