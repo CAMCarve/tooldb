@@ -3,7 +3,7 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
-## Unreleased
+## 0.1.2
 
 - The starter set has its own speeds and feeds for each tool and material, following Carvepath:
   from the bit makers' charts (Amana, Freud, SpeTool) scaled to a hobby router with a 1.5 kW spindle,
