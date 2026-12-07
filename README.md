@@ -121,7 +121,7 @@ tooldb import shop.json second-shop.json
   - a V-bit's tip narrower than the bit, a tapered ball nose's tip radius under half the
     diameter, a bull nose's corner radius at most half;
   - stepover above 0 and at most 1 (a fraction of the diameter; for a tapered ball nose, of its
-    ball tip's diameter, as Carvepath releases after 0.2.4 read it);
+    ball tip's diameter, as Carvepath 0.2.5 and later read it);
   - one tool per name (a copy is "NAME copy", an import "NAME (imported)"), and one tool per
     number on each machine (a copy takes the next free number; an import leaves taken ones off).
 
