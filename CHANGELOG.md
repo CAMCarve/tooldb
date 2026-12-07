@@ -3,6 +3,13 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
+## Unreleased
+
+- The starter set has its own speeds and feeds for each tool and material, following Carvepath:
+  from the bit makers' charts (Amana, Freud, SpeTool) scaled to a hobby router with a 1.5 kW spindle,
+  instead of 18,000 rpm for everything. Drills run at 8,000 rpm; acrylic and aluminium are cut
+  slower and shallower. `tooldb init` makes a database with them; existing files keep theirs.
+
 ## 0.1.1
 
 - The starter set's 1/16 in tapered ball nose steps over 0.12, following Carvepath: a tapered

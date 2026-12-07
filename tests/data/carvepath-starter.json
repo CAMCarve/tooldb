@@ -32,47 +32,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 1.59,
+              "pass_depth": 1.6,
               "stepover": 0.4,
               "rpm": 18000.0,
-              "feed": 1440.0,
-              "plunge_feed": 430.0
+              "feed": 2740.0,
+              "plunge_feed": 800.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 1.11,
+              "pass_depth": 1.2,
               "stepover": 0.4,
               "rpm": 18000.0,
-              "feed": 1080.0,
-              "plunge_feed": 320.0
+              "feed": 2290.0,
+              "plunge_feed": 640.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 1.59,
+              "pass_depth": 1.6,
               "stepover": 0.4,
               "rpm": 18000.0,
-              "feed": 1620.0,
-              "plunge_feed": 490.0
+              "feed": 3200.0,
+              "plunge_feed": 960.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 1.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 16000.0,
+              "feed": 2030.0,
+              "plunge_feed": 500.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.48,
-              "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 450.0,
-              "plunge_feed": 140.0
+              "pass_depth": 0.5,
+              "stepover": 0.3,
+              "rpm": 12000.0,
+              "feed": 610.0,
+              "plunge_feed": 150.0
             }
           ],
           "numbers": [
@@ -100,47 +100,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "rpm": 16000.0,
+              "feed": 3660.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 2.5,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "rpm": 16000.0,
+              "feed": 3250.0,
+              "plunge_feed": 900.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "rpm": 16000.0,
+              "feed": 4060.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 2.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "rpm": 14000.0,
+              "feed": 2840.0,
+              "plunge_feed": 700.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
-              "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "pass_depth": 0.5,
+              "stepover": 0.25,
+              "rpm": 12000.0,
+              "feed": 1100.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -170,45 +170,45 @@
               "machine": "My router",
               "pass_depth": 3.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2720.0,
-              "plunge_feed": 820.0
+              "rpm": 16000.0,
+              "feed": 3500.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.1,
+              "pass_depth": 2.4,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2040.0,
-              "plunge_feed": 610.0
+              "rpm": 16000.0,
+              "feed": 3100.0,
+              "plunge_feed": 900.0
             },
             {
               "material": "MDF",
               "machine": "My router",
               "pass_depth": 3.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 3060.0,
-              "plunge_feed": 920.0
+              "rpm": 16000.0,
+              "feed": 3900.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.8,
+              "pass_depth": 1.9,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1700.0,
-              "plunge_feed": 510.0
+              "rpm": 14000.0,
+              "feed": 2700.0,
+              "plunge_feed": 700.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.9,
-              "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 850.0,
-              "plunge_feed": 260.0
+              "pass_depth": 0.5,
+              "stepover": 0.25,
+              "rpm": 12000.0,
+              "feed": 1050.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -241,47 +241,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 1.59,
+              "pass_depth": 1.6,
               "stepover": 0.1,
               "rpm": 18000.0,
-              "feed": 1440.0,
-              "plunge_feed": 430.0
+              "feed": 3200.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 1.11,
+              "pass_depth": 1.2,
               "stepover": 0.1,
               "rpm": 18000.0,
-              "feed": 1080.0,
-              "plunge_feed": 320.0
+              "feed": 2740.0,
+              "plunge_feed": 800.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 1.59,
+              "pass_depth": 1.6,
               "stepover": 0.1,
               "rpm": 18000.0,
-              "feed": 1620.0,
-              "plunge_feed": 490.0
+              "feed": 3200.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.8,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 16000.0,
+              "feed": 2030.0,
+              "plunge_feed": 600.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.48,
+              "pass_depth": 0.3,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 450.0,
-              "plunge_feed": 140.0
+              "rpm": 14000.0,
+              "feed": 710.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -309,47 +309,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "rpm": 16000.0,
+              "feed": 4060.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 2.5,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "rpm": 16000.0,
+              "feed": 3250.0,
+              "plunge_feed": 900.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "rpm": 16000.0,
+              "feed": 4060.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 1.6,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "rpm": 14000.0,
+              "feed": 2840.0,
+              "plunge_feed": 700.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.4,
               "stepover": 0.1,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 12000.0,
+              "feed": 910.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -377,47 +377,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "rpm": 16000.0,
+              "feed": 3660.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 2.5,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "rpm": 16000.0,
+              "feed": 3250.0,
+              "plunge_feed": 900.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.2,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "rpm": 16000.0,
+              "feed": 4060.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 2.0,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "rpm": 14000.0,
+              "feed": 2840.0,
+              "plunge_feed": 700.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.5,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 12000.0,
+              "feed": 1100.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -450,47 +450,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 1.5,
               "stepover": 0.12,
               "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "feed": 1370.0,
+              "plunge_feed": 450.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 1.0,
               "stepover": 0.12,
               "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "feed": 1200.0,
+              "plunge_feed": 400.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 1.5,
               "stepover": 0.12,
               "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "feed": 1370.0,
+              "plunge_feed": 450.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 0.5,
               "stepover": 0.12,
               "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "feed": 1000.0,
+              "plunge_feed": 300.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.2,
               "stepover": 0.12,
               "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "feed": 730.0,
+              "plunge_feed": 200.0
             }
           ],
           "numbers": [
@@ -523,47 +523,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "feed": 1830.0,
+              "plunge_feed": 600.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 2.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "feed": 1650.0,
+              "plunge_feed": 550.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "feed": 3000.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 1.0,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "rpm": 16000.0,
+              "feed": 1630.0,
+              "plunge_feed": 500.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.2,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 12000.0,
+              "feed": 610.0,
+              "plunge_feed": 150.0
             }
           ],
           "numbers": [
@@ -591,47 +591,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 2880.0,
-              "plunge_feed": 860.0
+              "feed": 1830.0,
+              "plunge_feed": 600.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 2.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 2160.0,
-              "plunge_feed": 650.0
+              "feed": 1650.0,
+              "plunge_feed": 550.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 3.0,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 3240.0,
-              "plunge_feed": 970.0
+              "feed": 3000.0,
+              "plunge_feed": 1000.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 1.0,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 1800.0,
-              "plunge_feed": 540.0
+              "rpm": 16000.0,
+              "feed": 1630.0,
+              "plunge_feed": 500.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.2,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 12000.0,
+              "feed": 610.0,
+              "plunge_feed": 150.0
             }
           ],
           "numbers": [
@@ -664,47 +664,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 0.5,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 1440.0,
-              "plunge_feed": 430.0
+              "feed": 910.0,
+              "plunge_feed": 300.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.22,
+              "pass_depth": 0.4,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 1080.0,
-              "plunge_feed": 320.0
+              "feed": 690.0,
+              "plunge_feed": 230.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.18,
+              "pass_depth": 0.5,
               "stepover": 0.2,
               "rpm": 18000.0,
-              "feed": 1620.0,
-              "plunge_feed": 490.0
+              "feed": 910.0,
+              "plunge_feed": 300.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.9,
+              "pass_depth": 0.3,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 900.0,
-              "plunge_feed": 270.0
+              "rpm": 16000.0,
+              "feed": 610.0,
+              "plunge_feed": 200.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.95,
+              "pass_depth": 0.1,
               "stepover": 0.2,
-              "rpm": 18000.0,
-              "feed": 450.0,
-              "plunge_feed": 140.0
+              "rpm": 12000.0,
+              "feed": 400.0,
+              "plunge_feed": 100.0
             }
           ],
           "numbers": [
@@ -737,47 +737,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 1.5,
+              "pass_depth": 6.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1360.0,
-              "plunge_feed": 410.0
+              "rpm": 8000.0,
+              "feed": 810.0,
+              "plunge_feed": 810.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 1.05,
+              "pass_depth": 6.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1020.0,
-              "plunge_feed": 310.0
+              "rpm": 8000.0,
+              "feed": 610.0,
+              "plunge_feed": 610.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 1.5,
+              "pass_depth": 6.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1530.0,
-              "plunge_feed": 460.0
+              "rpm": 8000.0,
+              "feed": 810.0,
+              "plunge_feed": 810.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 0.9,
+              "pass_depth": 3.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 850.0,
-              "plunge_feed": 260.0
+              "rpm": 8000.0,
+              "feed": 610.0,
+              "plunge_feed": 610.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.45,
+              "pass_depth": 3.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 430.0,
-              "plunge_feed": 130.0
+              "rpm": 8000.0,
+              "feed": 410.0,
+              "plunge_feed": 410.0
             }
           ],
           "numbers": [
@@ -805,47 +805,47 @@
             {
               "material": "Softwood",
               "machine": "My router",
-              "pass_depth": 3.0,
+              "pass_depth": 12.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2720.0,
-              "plunge_feed": 820.0
+              "rpm": 8000.0,
+              "feed": 1220.0,
+              "plunge_feed": 1220.0
             },
             {
               "material": "Hardwood",
               "machine": "My router",
-              "pass_depth": 2.1,
+              "pass_depth": 12.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 2040.0,
-              "plunge_feed": 610.0
+              "rpm": 8000.0,
+              "feed": 1020.0,
+              "plunge_feed": 1020.0
             },
             {
               "material": "MDF",
               "machine": "My router",
-              "pass_depth": 3.0,
+              "pass_depth": 12.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 3060.0,
-              "plunge_feed": 920.0
+              "rpm": 8000.0,
+              "feed": 1220.0,
+              "plunge_feed": 1220.0
             },
             {
               "material": "Acrylic",
               "machine": "My router",
-              "pass_depth": 1.8,
+              "pass_depth": 6.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 1700.0,
-              "plunge_feed": 510.0
+              "rpm": 8000.0,
+              "feed": 810.0,
+              "plunge_feed": 810.0
             },
             {
               "material": "Aluminium",
               "machine": "My router",
-              "pass_depth": 0.9,
+              "pass_depth": 6.0,
               "stepover": 0.4,
-              "rpm": 18000.0,
-              "feed": 850.0,
-              "plunge_feed": 260.0
+              "rpm": 8000.0,
+              "feed": 410.0,
+              "plunge_feed": 410.0
             }
           ],
           "numbers": [
