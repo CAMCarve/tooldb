@@ -3,7 +3,7 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
-## Unreleased
+## 0.1.3
 
 - Import Vectric tool databases (`.vtdb`, VCarve and Aspire 11 and later): **Open…** in the web
   UI converts one into a new database, and `tooldb import FILE TOOLS.vtdb [--machine M]` merges
