@@ -3,6 +3,11 @@
 tooldb manages Carvepath tool database files. Each release's notes are its section here: the
 release workflow refuses a tag `vX.Y.Z` without a `## X.Y.Z` section.
 
+## 0.1.4
+
+- The source is formatted with rustfmt in SolidCraft's settings, and CI checks it. tooldb works
+  exactly as in 0.1.3.
+
 ## 0.1.3
 
 - Import Vectric tool databases (`.vtdb`, VCarve and Aspire 11 and later): **Open…** in the web
