@@ -1,8 +1,8 @@
 name: CI
 
-# On every push to main and every pull request: tests, clippy and the wasm build, on Linux only
-# (macOS and Windows minutes cost more on a private repository; the release workflow tests on
-# all three before it builds anything).
+# On every push to main and every pull request: tests and clippy on Linux, macOS and Windows
+# (free on a public repository), a quick run of the CLI that was built, and the WASI component,
+# as the release workflow does before it builds anything.
 
 on:
   push:
@@ -11,15 +11,37 @@ on:
 
 jobs:
   test:
-    name: Tests, clippy and the wasm build
-    runs-on: ubuntu-latest
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build --release --target wasm32-wasip2 --bin tooldb
+      - name: Check the build runs
+        run: |
+          cargo build --release --locked
+          target/release/tooldb init smoke.json
+          target/release/tooldb check smoke.json
+
+  wasm:
+    name: WASI component
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      # The web UI needs sockets, so the component is the CLI alone.
+      - run: cargo build --release --locked --target wasm32-wasip2 --bin tooldb
