@@ -122,10 +122,7 @@ impl Request {
 struct Refusal(&'static str, String);
 
 fn read_line_limited(reader: &mut impl BufRead, line: &mut String) -> Result<usize, Refusal> {
-    let n = reader
-        .take(MAX_LINE)
-        .read_line(line)
-        .map_err(|e| Refusal("400 Bad Request", format!("unreadable request: {e}")))?;
+    let n = reader.take(MAX_LINE).read_line(line).map_err(|e| Refusal("400 Bad Request", format!("unreadable request: {e}")))?;
     if n as u64 >= MAX_LINE && !line.ends_with('\n') {
         return Err(Refusal("431 Request Header Fields Too Large", "a request line is too long".into()));
     }
@@ -347,9 +344,7 @@ fn route(dir: &Path, req: &Request, segs: &[&str]) -> ApiResult {
         }
         ("POST", ["api", "db", name, "material", "delete"]) => {
             let b: NameBody = body(req)?;
-            with_lib(dir, name, if_match, |lib| {
-                ops::remove_material(lib, &b.name).map(|rows| serde_json::json!({ "ok": true, "rows": rows }))
-            })
+            with_lib(dir, name, if_match, |lib| ops::remove_material(lib, &b.name).map(|rows| serde_json::json!({ "ok": true, "rows": rows })))
         }
         ("POST", ["api", "db", name, "rename"]) => {
             let b: NameBody = body(req)?;
@@ -452,10 +447,7 @@ fn get_db(dir: &Path, name: &str) -> Result<(serde_json::Value, String), ApiErro
 fn changed(path: &Path) -> ApiError {
     ApiError(
         "409 Conflict",
-        format!(
-            "{} has changed since this page loaded it (another tab, the command line, or Carvepath); nothing was saved",
-            file_name(path)
-        ),
+        format!("{} has changed since this page loaded it (another tab, the command line, or Carvepath); nothing was saved", file_name(path)),
     )
 }
 

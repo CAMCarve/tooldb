@@ -25,11 +25,7 @@ impl Temp {
 
     fn run(&self, args: &[&str]) -> (bool, String, String) {
         let out = tooldb(&self.0).args(args).output().expect("run tooldb");
-        (
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     }
 
     fn read(&self, name: &str) -> String {
@@ -93,8 +89,18 @@ fn add_edit_delete_by_key() {
     let t = Temp::new("add");
     t.run(&["init", "shop.json"]);
     let (ok, out, err) = t.run(&[
-        "add", "shop.json", "--name", "6 mm upcut", "--group", "End Mills", "--diameter", "6", "--flutes", "2",
-        "--cutting", "MDF,My router,1.2,0.4,18000,2400,700",
+        "add",
+        "shop.json",
+        "--name",
+        "6 mm upcut",
+        "--group",
+        "End Mills",
+        "--diameter",
+        "6",
+        "--flutes",
+        "2",
+        "--cutting",
+        "MDF,My router,1.2,0.4,18000,2400,700",
     ]);
     assert!(ok, "{err}");
     assert!(out.contains("added 6-mm-upcut"), "{out}");
@@ -107,12 +113,7 @@ fn add_edit_delete_by_key() {
     let (ok, _, err) = t.run(&["edit", "shop.json", "6 mm upcut", "--units", "mm", "--angle", "0"]);
     assert!(ok, "{err}");
     let doc: serde_json::Value = serde_json::from_str(&t.read("shop.json")).expect("json");
-    let tool = doc["groups"][0]["tools"]
-        .as_array()
-        .expect("array")
-        .iter()
-        .find(|t| t["name"] == "6 mm upcut")
-        .expect("tool");
+    let tool = doc["groups"][0]["tools"].as_array().expect("array").iter().find(|t| t["name"] == "6 mm upcut").expect("tool");
     assert_eq!(tool["id"], "6-mm-upcut");
     assert_eq!(tool["units"], "mm");
 
@@ -175,12 +176,8 @@ fn import_export_round_trip() {
     assert!(ok, "{err}");
     assert!(out.contains("2 tools"), "{out}");
     let pair: serde_json::Value = serde_json::from_str(&t.read("pair.json")).expect("json");
-    let names: Vec<String> = pair["groups"][0]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .map(|t| t["name"].as_str().expect("name").to_string())
-        .collect();
+    let names: Vec<String> =
+        pair["groups"][0]["tools"].as_array().expect("tools").iter().map(|t| t["name"].as_str().expect("name").to_string()).collect();
     assert_eq!(names, vec!["1/8 in end mill", "1/4 in end mill"]);
 
     // Importing another database merges same-named groups; colliding ids get new ones.

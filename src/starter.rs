@@ -137,8 +137,18 @@ pub fn starter() -> Library {
         (
             "Ball Nose",
             vec![
-                ("1/8 in ball nose", Geometry { kind: ToolKind::BallNose, diameter: 3.175, flutes: 2, flute_length: 12.7, ..Geometry::default() }, BALL_18, ""),
-                ("1/4 in ball nose", Geometry { kind: ToolKind::BallNose, diameter: 6.35, flutes: 2, flute_length: 25.4, ..Geometry::default() }, BALL_14, ""),
+                (
+                    "1/8 in ball nose",
+                    Geometry { kind: ToolKind::BallNose, diameter: 3.175, flutes: 2, flute_length: 12.7, ..Geometry::default() },
+                    BALL_18,
+                    "",
+                ),
+                (
+                    "1/4 in ball nose",
+                    Geometry { kind: ToolKind::BallNose, diameter: 6.35, flutes: 2, flute_length: 25.4, ..Geometry::default() },
+                    BALL_14,
+                    "",
+                ),
                 (
                     "1/4 in bull nose r1",
                     Geometry { kind: ToolKind::BullNose, diameter: 6.35, corner_radius: 1.0, flutes: 2, flute_length: 19.0, ..Geometry::default() },
@@ -151,7 +161,15 @@ pub fn starter() -> Library {
             "Tapered Ball Nose",
             vec![(
                 "1/16 in tapered ball nose",
-                Geometry { kind: ToolKind::TaperedBallNose, diameter: 6.35, angle_deg: 7.2, tip_radius: 0.79375, flutes: 2, flute_length: 25.4, ..Geometry::default() },
+                Geometry {
+                    kind: ToolKind::TaperedBallNose,
+                    diameter: 6.35,
+                    angle_deg: 7.2,
+                    tip_radius: 0.79375,
+                    flutes: 2,
+                    flute_length: 25.4,
+                    ..Geometry::default()
+                },
                 TAPERED,
                 "1/32 in tip radius, 3.6 degrees per side, 1/4 in shank",
             )],
@@ -159,15 +177,33 @@ pub fn starter() -> Library {
         (
             "V-Bits",
             vec![
-                ("60 deg V-bit", Geometry { kind: ToolKind::VBit, diameter: 12.7, angle_deg: 60.0, flutes: 2, flute_length: 11.0, ..Geometry::default() }, V_BIT, "1/2 in"),
-                ("90 deg V-bit", Geometry { kind: ToolKind::VBit, diameter: 12.7, angle_deg: 90.0, flutes: 2, flute_length: 6.35, ..Geometry::default() }, V_BIT, "1/2 in"),
+                (
+                    "60 deg V-bit",
+                    Geometry { kind: ToolKind::VBit, diameter: 12.7, angle_deg: 60.0, flutes: 2, flute_length: 11.0, ..Geometry::default() },
+                    V_BIT,
+                    "1/2 in",
+                ),
+                (
+                    "90 deg V-bit",
+                    Geometry { kind: ToolKind::VBit, diameter: 12.7, angle_deg: 90.0, flutes: 2, flute_length: 6.35, ..Geometry::default() },
+                    V_BIT,
+                    "1/2 in",
+                ),
             ],
         ),
         (
             "Engraving",
             vec![(
                 "30 deg engraver 0.2 mm tip",
-                Geometry { kind: ToolKind::VBit, diameter: 3.175, angle_deg: 30.0, tip_diameter: 0.2, flutes: 1, flute_length: 5.5, ..Geometry::default() },
+                Geometry {
+                    kind: ToolKind::VBit,
+                    diameter: 3.175,
+                    angle_deg: 30.0,
+                    tip_diameter: 0.2,
+                    flutes: 1,
+                    flute_length: 5.5,
+                    ..Geometry::default()
+                },
                 ENGRAVER,
                 "",
             )],
@@ -175,8 +211,18 @@ pub fn starter() -> Library {
         (
             "Drills",
             vec![
-                ("3 mm drill", Geometry { kind: ToolKind::Drill, diameter: 3.0, angle_deg: 118.0, flutes: 2, flute_length: 30.0, ..Geometry::default() }, DRILL_3, ""),
-                ("6 mm drill", Geometry { kind: ToolKind::Drill, diameter: 6.0, angle_deg: 118.0, flutes: 2, flute_length: 50.0, ..Geometry::default() }, DRILL_6, ""),
+                (
+                    "3 mm drill",
+                    Geometry { kind: ToolKind::Drill, diameter: 3.0, angle_deg: 118.0, flutes: 2, flute_length: 30.0, ..Geometry::default() },
+                    DRILL_3,
+                    "",
+                ),
+                (
+                    "6 mm drill",
+                    Geometry { kind: ToolKind::Drill, diameter: 6.0, angle_deg: 118.0, flutes: 2, flute_length: 50.0, ..Geometry::default() },
+                    DRILL_6,
+                    "",
+                ),
             ],
         ),
     ];

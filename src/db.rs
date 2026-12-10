@@ -37,15 +37,8 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 7] = [
-        ToolKind::EndMill,
-        ToolKind::BallNose,
-        ToolKind::BullNose,
-        ToolKind::TaperedBallNose,
-        ToolKind::VBit,
-        ToolKind::Drill,
-        ToolKind::ThreadMill,
-    ];
+    pub const ALL: [ToolKind; 7] =
+        [ToolKind::EndMill, ToolKind::BallNose, ToolKind::BullNose, ToolKind::TaperedBallNose, ToolKind::VBit, ToolKind::Drill, ToolKind::ThreadMill];
 
     pub fn word(self) -> &'static str {
         match self {
@@ -79,9 +72,7 @@ impl ToolKind {
         }
     }
 
-    pub const WORDS: [&'static str; 7] = [
-        "end_mill", "ball_nose", "bull_nose", "tapered_ball_nose", "v_bit", "drill", "thread_mill",
-    ];
+    pub const WORDS: [&'static str; 7] = ["end_mill", "ball_nose", "bull_nose", "tapered_ball_nose", "v_bit", "drill", "thread_mill"];
 }
 
 /// The units a tool's sizes and feeds are shown and typed in. The database itself always keeps
@@ -148,7 +139,16 @@ impl Cutting {
 
 impl Default for Cutting {
     fn default() -> Self {
-        Cutting { material: String::new(), machine: String::new(), pass_depth: 1.5, stepover: 0.4, rpm: 18000.0, feed: 1000.0, plunge_feed: 300.0, extra: Extra::new() }
+        Cutting {
+            material: String::new(),
+            machine: String::new(),
+            pass_depth: 1.5,
+            stepover: 0.4,
+            rpm: 18000.0,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            extra: Extra::new(),
+        }
     }
 }
 
@@ -225,9 +225,7 @@ impl Geometry {
             ToolKind::Drill if !(self.angle_deg > 0.0 && self.angle_deg <= 180.0) => {
                 Err(format!("a drill's point angle must be above 0 and at most 180°, not {}", self.angle_deg))
             }
-            ToolKind::VBit if self.tip_diameter >= d => {
-                Err(format!("the tip diameter ({}) must be less than the diameter ({d})", self.tip_diameter))
-            }
+            ToolKind::VBit if self.tip_diameter >= d => Err(format!("the tip diameter ({}) must be less than the diameter ({d})", self.tip_diameter)),
             ToolKind::TaperedBallNose if self.tip_radius * 2.0 >= d => {
                 Err(format!("the tip radius ({}) must be less than half the diameter ({d})", self.tip_radius))
             }
@@ -241,7 +239,17 @@ impl Geometry {
 
 impl Default for Geometry {
     fn default() -> Self {
-        Geometry { kind: ToolKind::EndMill, diameter: 6.35, angle_deg: 90.0, tip_diameter: 0.0, tip_radius: 0.0, corner_radius: 0.0, flutes: 2, flute_length: 0.0, extra: Extra::new() }
+        Geometry {
+            kind: ToolKind::EndMill,
+            diameter: 6.35,
+            angle_deg: 90.0,
+            tip_diameter: 0.0,
+            tip_radius: 0.0,
+            corner_radius: 0.0,
+            flutes: 2,
+            flute_length: 0.0,
+            extra: Extra::new(),
+        }
     }
 }
 
@@ -375,7 +383,8 @@ impl Library {
     /// The group with this name (in any case, so "end mills" finds "End Mills"), or a new
     /// empty one appended under that name.
     pub fn group_mut(&mut self, name: &str) -> &mut Group {
-        let idx = match self.groups.iter().position(|g| g.name == name).or_else(|| self.groups.iter().position(|g| g.name.eq_ignore_ascii_case(name))) {
+        let idx = match self.groups.iter().position(|g| g.name == name).or_else(|| self.groups.iter().position(|g| g.name.eq_ignore_ascii_case(name)))
+        {
             Some(i) => i,
             None => {
                 self.groups.push(Group { name: name.to_string(), ..Group::default() });

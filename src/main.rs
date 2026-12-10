@@ -84,16 +84,41 @@ struct Flags {
 }
 
 const TOOL_VALUES: [&str; 14] = [
-    "name", "group", "notes", "units", "kind", "diameter", "angle", "tip-diameter", "tip-radius",
-    "corner-radius", "flutes", "flute-length", "cutting", "number",
+    "name",
+    "group",
+    "notes",
+    "units",
+    "kind",
+    "diameter",
+    "angle",
+    "tip-diameter",
+    "tip-radius",
+    "corner-radius",
+    "flutes",
+    "flute-length",
+    "cutting",
+    "number",
 ];
 
 /// What each command takes. Anything else is a usage error: a mistyped `--diamter 3` must not
 /// quietly add a 6.35 mm tool.
 fn flags_for(command: &str) -> Option<Flags> {
     const EDIT_VALUES: [&str; 15] = [
-        "name", "group", "notes", "units", "kind", "diameter", "angle", "tip-diameter", "tip-radius",
-        "corner-radius", "flutes", "flute-length", "cutting", "number", "machine",
+        "name",
+        "group",
+        "notes",
+        "units",
+        "kind",
+        "diameter",
+        "angle",
+        "tip-diameter",
+        "tip-radius",
+        "corner-radius",
+        "flutes",
+        "flute-length",
+        "cutting",
+        "number",
+        "machine",
     ];
     let f = |values, switches, positionals| Some(Flags { values, switches, positionals });
     match command {
@@ -203,10 +228,7 @@ impl Cli {
                     Ok((default, p.to_str().ok_or("the tool key isn't valid UTF-8")?))
                 }
             }
-            _ => Ok((
-                self.positionals[0].clone().into(),
-                self.positionals[1].as_str(),
-            )),
+            _ => Ok((self.positionals[0].clone().into(), self.positionals[1].as_str())),
         }
     }
 }
@@ -219,16 +241,8 @@ fn opt_f64(cli: &Cli, name: &str) -> Result<Option<f64>, String> {
 }
 
 fn tool_spec(cli: &Cli) -> Result<ToolSpec, String> {
-    let units = if cli.has("units") {
-        Some(Units::parse(cli.get_required("units", "a unit is needed")?)?)
-    } else {
-        None
-    };
-    let kind = if cli.has("kind") {
-        Some(ToolKind::parse(cli.get_required("kind", "a tool kind is needed")?)?)
-    } else {
-        None
-    };
+    let units = if cli.has("units") { Some(Units::parse(cli.get_required("units", "a unit is needed")?)?) } else { None };
+    let kind = if cli.has("kind") { Some(ToolKind::parse(cli.get_required("kind", "a tool kind is needed")?)?) } else { None };
     let flutes = match cli.get("flutes") {
         None => None,
         Some(f) => Some(f.trim().parse::<u32>().map_err(|_| format!("--flutes '{f}' is not a whole number"))?),
@@ -263,11 +277,9 @@ fn tool_spec(cli: &Cli) -> Result<ToolSpec, String> {
 fn load(path: &Path) -> Result<Library, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Library::parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
-            "no such file: {} — make one first with `tooldb init {}`",
-            path.display(),
-            path.display()
-        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("no such file: {} — make one first with `tooldb init {}`", path.display(), path.display()))
+        }
         Err(e) => Err(format!("{} can't be read: {e}", path.display())),
     }
 }
@@ -356,9 +368,35 @@ fn cmd_list(cli: &Cli) -> Result<ExitCode, String> {
         .collect();
     let width = |col: usize, header: &str| cells.iter().map(|c| c[col].len()).max().unwrap_or(0).max(header.len());
     let (wg, wn, wk, wd, wf) = (width(0, "GROUP"), width(2, "NAME"), width(3, "KIND"), width(4, "DIA"), width(5, "FLUTES"));
-    println!("{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}", "GROUP", "#", "NAME", "KIND", "DIA", "FLUTES", wg = wg, wn = wn, wk = wk, wd = wd, wf = wf);
+    println!(
+        "{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}",
+        "GROUP",
+        "#",
+        "NAME",
+        "KIND",
+        "DIA",
+        "FLUTES",
+        wg = wg,
+        wn = wn,
+        wk = wk,
+        wd = wd,
+        wf = wf
+    );
     for c in &cells {
-        println!("{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}", c[0], c[1], c[2], c[3], c[4], c[5], wg = wg, wn = wn, wk = wk, wd = wd, wf = wf);
+        println!(
+            "{:<wg$}  {:>2}  {:<wn$}  {:<wk$}  {:>wd$}  {:>wf$}",
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            c[4],
+            c[5],
+            wg = wg,
+            wn = wn,
+            wk = wk,
+            wd = wd,
+            wf = wf
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -465,10 +503,7 @@ fn cmd_copy(cli: &Cli) -> Result<ExitCode, String> {
 fn cmd_import(cli: &Cli) -> Result<ExitCode, String> {
     let path = cli.file();
     let mut lib = load(&path)?;
-    let other = cli
-        .positionals
-        .get(1)
-        .ok_or("which file? give the database to import, e.g. `tooldb import shop.json other.json`")?;
+    let other = cli.positionals.get(1).ok_or("which file? give the database to import, e.g. `tooldb import shop.json other.json`")?;
     let bytes = std::fs::read(other).map_err(|e| format!("{other} can't be read: {e}"))?;
     let mut vectric_notes = Vec::new();
     let other = if tooldb::vectric::is_vtdb(&bytes) {

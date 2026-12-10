@@ -198,7 +198,8 @@ fn add_edit_delete_copy_work_on_a_live_library() {
     assert!(ops::add(&mut lib, &clash).is_err());
 
     // Edit by name: rename keeps the id; geometry and units change.
-    ops::edit(&mut lib, "6 mm upcut", "", &ToolSpec { name: Some("6 mm upcut 2FL".into()), units: Some(Units::Mm), ..Default::default() }).expect("edit");
+    ops::edit(&mut lib, "6 mm upcut", "", &ToolSpec { name: Some("6 mm upcut 2FL".into()), units: Some(Units::Mm), ..Default::default() })
+        .expect("edit");
     let t = lib.find(&id, "").expect("still there");
     assert_eq!(t.name, "6 mm upcut 2FL");
     assert_eq!(t.units, Some(Units::Mm));
@@ -236,7 +237,8 @@ fn edit_can_move_a_tool_between_groups_and_replace_numbers() {
     assert_eq!(lib.tool_count(), 1);
 
     // replace_numbers swaps the whole set; without it, rows merge per machine.
-    ops::edit(&mut lib, &id, "", &ToolSpec { numbers: vec![ops::parse_number("Shop,5").expect("n")], replace_numbers: true, ..Default::default() }).expect("replace");
+    ops::edit(&mut lib, &id, "", &ToolSpec { numbers: vec![ops::parse_number("Shop,5").expect("n")], replace_numbers: true, ..Default::default() })
+        .expect("replace");
     assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(5));
     ops::edit(&mut lib, &id, "", &ToolSpec { numbers: vec![ops::parse_number("Shop,6").expect("n")], ..Default::default() }).expect("merge");
     assert_eq!(lib.find(&id, "").and_then(|t| t.number_on("Shop")), Some(6));

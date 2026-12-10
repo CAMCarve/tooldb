@@ -184,12 +184,16 @@ impl<'a> Db<'a> {
         let u = self.usable;
         let max_local = u - 35;
         if size <= max_local {
-            return Ok(page.get(at..at + size).ok_or_else(|| "the SQLite file is damaged or not supported: a cell runs past its page".to_string())?.to_vec());
+            return Ok(page
+                .get(at..at + size)
+                .ok_or_else(|| "the SQLite file is damaged or not supported: a cell runs past its page".to_string())?
+                .to_vec());
         }
         let min_local = (u - 12) * 32 / 255 - 23;
         let k = min_local + (size - min_local) % (u - 4);
         let local = if k <= max_local { k } else { min_local };
-        let mut out = page.get(at..at + local).ok_or_else(|| "the SQLite file is damaged or not supported: a cell runs past its page".to_string())?.to_vec();
+        let mut out =
+            page.get(at..at + local).ok_or_else(|| "the SQLite file is damaged or not supported: a cell runs past its page".to_string())?.to_vec();
         let mut next = be(page, at + local, 4)?;
         let mut hops = 0usize;
         while out.len() < size {
@@ -200,7 +204,9 @@ impl<'a> Db<'a> {
             let p = self.page(next)?;
             next = be(p, 0, 4)?;
             let take = (size - out.len()).min(u - 4);
-            out.extend_from_slice(p.get(4..4 + take).ok_or_else(|| "the SQLite file is damaged or not supported: a short overflow page".to_string())?);
+            out.extend_from_slice(
+                p.get(4..4 + take).ok_or_else(|| "the SQLite file is damaged or not supported: a short overflow page".to_string())?,
+            );
         }
         Ok(out)
     }
@@ -231,11 +237,8 @@ impl<'a> Db<'a> {
     /// Every row of a table (name in any case). A column declared `INTEGER PRIMARY KEY` is the
     /// rowid, as SQLite reads it.
     pub fn table(&self, name: &str) -> Result<Table, String> {
-        let (_, root, sql) = self
-            .schema()?
-            .into_iter()
-            .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("the database has no table '{name}'"))?;
+        let (_, root, sql) =
+            self.schema()?.into_iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name)).ok_or_else(|| format!("the database has no table '{name}'"))?;
         let (columns, rowid_col) = columns_of(&sql);
         let rows = self
             .records(root)?
@@ -283,7 +286,8 @@ fn record(p: &[u8]) -> Result<Vec<Value>, String> {
             9 => (Value::Int(1), 0),
             t if t >= 12 => {
                 let len = ((t - 12) / 2) as usize;
-                let s = p.get(body..body + len).ok_or_else(|| "the SQLite file is damaged or not supported: a value runs past its record".to_string())?;
+                let s =
+                    p.get(body..body + len).ok_or_else(|| "the SQLite file is damaged or not supported: a value runs past its record".to_string())?;
                 if t % 2 == 0 {
                     (Value::Blob(s.to_vec()), len)
                 } else {
@@ -421,7 +425,10 @@ mod tests {
         p.extend_from_slice(b"hi");
         p.push(7);
         let v = record(&p).expect("record");
-        assert_eq!(v, [Value::Null, Value::Int(-2), Value::Int(300), Value::Real(1.5), Value::Int(1), Value::Text("hi".into()), Value::Blob(vec![7])]);
+        assert_eq!(
+            v,
+            [Value::Null, Value::Int(-2), Value::Int(300), Value::Real(1.5), Value::Int(1), Value::Text("hi".into()), Value::Blob(vec![7])]
+        );
     }
 
     #[test]

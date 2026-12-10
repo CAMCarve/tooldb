@@ -43,13 +43,27 @@ impl VectricImport {
     pub fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();
         if !self.skipped.is_empty() {
-            out.push(format!("{} {} left out (Carvepath can't cut with {}): {}", self.skipped.len(), plural(self.skipped.len(), "tool", "tools"), if self.skipped.len() == 1 { "it" } else { "them" }, self.skipped.join("; ")));
+            out.push(format!(
+                "{} {} left out (Carvepath can't cut with {}): {}",
+                self.skipped.len(),
+                plural(self.skipped.len(), "tool", "tools"),
+                if self.skipped.len() == 1 { "it" } else { "them" },
+                self.skipped.join("; ")
+            ));
         }
         if self.rows_skipped > 0 {
-            out.push(format!("{} cutting data {} left out for a missing feed, speed or pass depth", self.rows_skipped, plural(self.rows_skipped, "row", "rows")));
+            out.push(format!(
+                "{} cutting data {} left out for a missing feed, speed or pass depth",
+                self.rows_skipped,
+                plural(self.rows_skipped, "row", "rows")
+            ));
         }
         if self.numbers_dropped > 0 {
-            out.push(format!("{} tool {} left off: Vectric lets tools share a number, Carvepath needs one tool per number on a machine", self.numbers_dropped, plural(self.numbers_dropped, "number", "numbers")));
+            out.push(format!(
+                "{} tool {} left off: Vectric lets tools share a number, Carvepath needs one tool per number on a machine",
+                self.numbers_dropped,
+                plural(self.numbers_dropped, "number", "numbers")
+            ));
         }
         if self.stepovers_filled > 0 {
             out.push(format!("{} cutting data {} had no stepover and got 0.4", self.stepovers_filled, plural(self.stepovers_filled, "row", "rows")));
@@ -236,7 +250,16 @@ pub fn read(bytes: &[u8]) -> Result<VectricImport, String> {
         }
         match make_tool(&geometry, r, "", "") {
             Ok(mut tool) => {
-                add_cutting(&mut out, &mut tool, entities.get(&gid).map(Vec::as_slice).unwrap_or(&[]), &entity, &cutting, &cuts, &materials, &machines);
+                add_cutting(
+                    &mut out,
+                    &mut tool,
+                    entities.get(&gid).map(Vec::as_slice).unwrap_or(&[]),
+                    &entity,
+                    &cutting,
+                    &cuts,
+                    &materials,
+                    &machines,
+                );
                 place(&mut out, "Vectric", tool);
             }
             Err(why) => out.skipped.push(why),
@@ -295,11 +318,8 @@ fn make_tool(t: &Table, g: &[Value], entry_name: &str, entry_notes: &str) -> Res
     let raw = |c: &str| num(t, g, c).unwrap_or(0.0);
     let diameter = raw("diameter");
     let angle = raw("included_angle");
-    let name = if entry_name.is_empty() {
-        expand(&text(t, g, "name_format").unwrap_or_default(), kind_code, unit, t, g)
-    } else {
-        entry_name.to_string()
-    };
+    let name =
+        if entry_name.is_empty() { expand(&text(t, g, "name_format").unwrap_or_default(), kind_code, unit, t, g) } else { entry_name.to_string() };
     let name = if name.trim().is_empty() { format!("{} {}", type_label(kind_code), fmt_len(diameter, unit, None)) } else { name };
     let (kind, angle_deg) = match kind_code {
         0 => (ToolKind::BallNose, 0.0),
@@ -328,7 +348,11 @@ fn make_tool(t: &Table, g: &[Value], entry_name: &str, entry_notes: &str) -> Res
         ..Geometry::default()
     };
     geometry.validate().map_err(|e| format!("{name}: {e}"))?;
-    let notes: Vec<String> = [text(t, g, "notes").unwrap_or_default(), entry_notes.to_string()].into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    let notes: Vec<String> = [text(t, g, "notes").unwrap_or_default(), entry_notes.to_string()]
+        .into_iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
     let mut notes_dedup: Vec<String> = Vec::new();
     for n in notes {
         if !notes_dedup.contains(&n) {

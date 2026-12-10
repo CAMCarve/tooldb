@@ -50,12 +50,7 @@ pub fn parse_cutting(spec: &str) -> Result<Cutting, String> {
 pub fn parse_number(spec: &str) -> Result<Number, String> {
     let mut it = spec.split(',');
     let machine = it.next().unwrap_or("").trim().to_string();
-    let number: u32 = it
-        .next()
-        .unwrap_or("")
-        .trim()
-        .parse()
-        .map_err(|_| format!("'{spec}' is not a number spec; expected machine,number"))?;
+    let number: u32 = it.next().unwrap_or("").trim().parse().map_err(|_| format!("'{spec}' is not a number spec; expected machine,number"))?;
     if machine.is_empty() {
         return Err(format!("'{spec}' names no machine"));
     }
@@ -369,11 +364,7 @@ pub fn add_group(lib: &mut Library, name: &str) -> Result<(), String> {
 /// "Ungrouped" first, so removing a label never deletes a cutter. "Ungrouped" is the landing
 /// spot, so it can only go away while empty.
 pub fn remove_group(lib: &mut Library, name: &str) -> Result<(), String> {
-    let idx = lib
-        .groups
-        .iter()
-        .position(|g| g.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no tool group named '{name}'"))?;
+    let idx = lib.groups.iter().position(|g| g.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no tool group named '{name}'"))?;
     if lib.groups[idx].name.eq_ignore_ascii_case(DEFAULT_GROUP) && !lib.groups[idx].tools.is_empty() {
         return Err(format!(
             "'{DEFAULT_GROUP}' is where a removed tool group's tools land, so it can only be removed while empty; \
@@ -412,11 +403,7 @@ pub fn add_material(lib: &mut Library, name: &str) -> Result<(), String> {
 /// themselves are never removed, even one left with no cutting data.
 pub fn remove_material(lib: &mut Library, name: &str) -> Result<usize, String> {
     let name = name.trim();
-    let idx = lib
-        .materials
-        .iter()
-        .position(|m| m.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no material named '{name}'"))?;
+    let idx = lib.materials.iter().position(|m| m.eq_ignore_ascii_case(name)).ok_or_else(|| format!("no material named '{name}'"))?;
     let removed = lib.materials.remove(idx);
     let mut rows = 0;
     for g in &mut lib.groups {
@@ -495,19 +482,10 @@ pub fn export(lib: &Library, machine: &str, groups: &[String], keys: &[String]) 
     if groups.is_empty() && keys.is_empty() {
         return Ok(lib.clone());
     }
-    let mut out = Library {
-        version: VERSION,
-        materials: lib.materials.clone(),
-        machines: lib.machines.clone(),
-        groups: Vec::new(),
-        extra: lib.extra.clone(),
-    };
+    let mut out =
+        Library { version: VERSION, materials: lib.materials.clone(), machines: lib.machines.clone(), groups: Vec::new(), extra: lib.extra.clone() };
     for name in groups {
-        let g = lib
-            .groups
-            .iter()
-            .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
-            .ok_or_else(|| format!("the database has no group '{name}'"))?;
+        let g = lib.groups.iter().find(|g| g.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| format!("the database has no group '{name}'"))?;
         if !out.groups.iter().any(|o| o.name == g.name) {
             out.groups.push(g.clone());
         }

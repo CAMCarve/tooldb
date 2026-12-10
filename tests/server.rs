@@ -85,10 +85,16 @@ fn the_whole_ui_flow_over_http() {
     assert_eq!(lib["groups"].as_array().expect("groups").len(), 6);
 
     // Add a tool; it auto-numbers to 13 on the one machine.
-    let (status, body) = req(port, "POST", "/api/db/shop/add",
-        Some(r#"{"name":"6 mm upcut","group":"End Mills","diameter":6.0,"flutes":2,
+    let (status, body) = req(
+        port,
+        "POST",
+        "/api/db/shop/add",
+        Some(
+            r#"{"name":"6 mm upcut","group":"End Mills","diameter":6.0,"flutes":2,
                  "cutting":[{"material":"MDF","machine":"My router","pass_depth":1.2,"stepover":0.4,
-                             "rpm":18000.0,"feed":2400.0,"plunge_feed":700.0}]}"#));
+                             "rpm":18000.0,"feed":2400.0,"plunge_feed":700.0}]}"#,
+        ),
+    );
     assert_eq!(status, 200, "{body}");
     let added: serde_json::Value = serde_json::from_str(&body).expect("json");
     assert_eq!(added["id"], "6-mm-upcut");
@@ -97,22 +103,23 @@ fn the_whole_ui_flow_over_http() {
 
     // Edit: rename, move to a new group, change the diameter. Numbers are not given, so the
     // auto-assigned one survives (merge semantics — only `replace_numbers` swaps the whole set).
-    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
-        Some(r#"{"id":"6-mm-upcut","spec":{"name":"6 mm upcut 2FL","group":"My mills","diameter":6.0}}"#));
+    let (status, body) =
+        req(port, "PUT", "/api/db/shop/tool", Some(r#"{"id":"6-mm-upcut","spec":{"name":"6 mm upcut 2FL","group":"My mills","diameter":6.0}}"#));
     assert_eq!(status, 200, "{body}");
     let lib = get_json(port, "/api/db/shop");
-    let all: Vec<String> = lib["groups"].as_array().expect("groups").iter()
+    let all: Vec<String> = lib["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
         .flat_map(|g| g["tools"].as_array().expect("t").iter())
         .map(|t| t["name"].as_str().expect("name").to_string())
         .collect();
     assert!(all.contains(&"6 mm upcut 2FL".to_string()));
-    let my_mills = lib["groups"].as_array().expect("groups").iter()
-        .find(|g| g["name"] == "My mills").expect("new group");
+    let my_mills = lib["groups"].as_array().expect("groups").iter().find(|g| g["name"] == "My mills").expect("new group");
     assert_eq!(my_mills["tools"].as_array().expect("tools")[0]["id"], "6-mm-upcut");
 
     // A refused edit (zero diameter) leaves the file untouched.
-    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
-        Some(r#"{"id":"6-mm-upcut","spec":{"diameter":0}}"#));
+    let (status, body) = req(port, "PUT", "/api/db/shop/tool", Some(r#"{"id":"6-mm-upcut","spec":{"diameter":0}}"#));
     assert_eq!(status, 400);
     assert!(body.contains("diameter"), "{body}");
     let lib = get_json(port, "/api/db/shop");
@@ -120,8 +127,12 @@ fn the_whole_ui_flow_over_http() {
     assert_eq!(t["geometry"]["diameter"], 6.0, "the refused edit changed nothing");
 
     // A tool number outside Carvepath's 1..=40 panel range is refused, not saved invisible.
-    let (status, body) = req(port, "PUT", "/api/db/shop/tool",
-        Some(r#"{"id":"6-mm-upcut","spec":{"numbers":[{"machine":"My router","number":41}],"replace_numbers":true}}"#));
+    let (status, body) = req(
+        port,
+        "PUT",
+        "/api/db/shop/tool",
+        Some(r#"{"id":"6-mm-upcut","spec":{"numbers":[{"machine":"My router","number":41}],"replace_numbers":true}}"#),
+    );
     assert_eq!(status, 400);
     assert!(body.contains("1 to 40"), "{body}");
     let lib = get_json(port, "/api/db/shop");
@@ -134,12 +145,8 @@ fn the_whole_ui_flow_over_http() {
     let dup: serde_json::Value = serde_json::from_str(&body).expect("json");
     assert_eq!(dup["id"], "6-mm-upcut-spare");
     let lib = get_json(port, "/api/db/shop");
-    let my_mills = lib["groups"].as_array().expect("groups").iter()
-        .find(|g| g["name"] == "My mills").expect("group");
-    assert!(
-        my_mills["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut-spare"),
-        "the copy stays in the tool's group"
-    );
+    let my_mills = lib["groups"].as_array().expect("groups").iter().find(|g| g["name"] == "My mills").expect("group");
+    assert!(my_mills["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut-spare"), "the copy stays in the tool's group");
     let (status, _) = req(port, "POST", "/api/db/shop/delete", Some(r#"{"id":"6-mm-upcut-spare"}"#));
     assert_eq!(status, 200);
     let lib = get_json(port, "/api/db/shop");
@@ -150,8 +157,7 @@ fn the_whole_ui_flow_over_http() {
     let (status, body) = req(port, "POST", "/api/db/shop/group/add", Some(r#"{"name":"Spares"}"#));
     assert_eq!(status, 200, "{body}");
     let lib = get_json(port, "/api/db/shop");
-    let spares = lib["groups"].as_array().expect("groups").iter()
-        .find(|g| g["name"] == "Spares").expect("the new group");
+    let spares = lib["groups"].as_array().expect("groups").iter().find(|g| g["name"] == "Spares").expect("the new group");
     assert_eq!(spares["tools"].as_array().expect("tools").len(), 0, "a new group is empty");
     let (status, body) = req(port, "POST", "/api/db/shop/group/add", Some(r#"{"name":"spares"}"#));
     assert_eq!(status, 400);
@@ -168,10 +174,7 @@ fn the_whole_ui_flow_over_http() {
     let groups = lib["groups"].as_array().expect("groups");
     assert!(!groups.iter().any(|g| g["name"] == "My mills"));
     let ungrouped = groups.iter().find(|g| g["name"] == "Ungrouped").expect("Ungrouped");
-    assert!(
-        ungrouped["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut"),
-        "the moved tool is safe in Ungrouped"
-    );
+    assert!(ungrouped["tools"].as_array().expect("tools").iter().any(|t| t["id"] == "6-mm-upcut"), "the moved tool is safe in Ungrouped");
 
     // Material manager: add one, refuse a duplicate, and remove one in use, which takes its
     // cutting data with it but leaves the tools.
@@ -264,8 +267,7 @@ fn the_file_picker_import_flow() {
     assert!(dir.join("picked.json").exists() && dir.join("picked-2.json").exists(), "both libraries survive");
 
     // A file that is not a tool database is refused, and nothing is written.
-    let (status, _) = req(port, "POST", "/api/import",
-        Some(&serde_json::json!({ "name": "junk", "content": "{ not json" }).to_string()));
+    let (status, _) = req(port, "POST", "/api/import", Some(&serde_json::json!({ "name": "junk", "content": "{ not json" }).to_string()));
     assert_eq!(status, 400);
     assert!(!dir.join("junk.json").exists());
 
@@ -327,7 +329,10 @@ fn the_pencil_rename_flow() {
 }
 
 fn find_tool(lib: &serde_json::Value, id: &str) -> serde_json::Value {
-    lib["groups"].as_array().expect("groups").iter()
+    lib["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
         .flat_map(|g| g["tools"].as_array().expect("tools").iter())
         .find(|t| t["id"] == id)
         .cloned()
@@ -364,12 +369,12 @@ fn other_web_pages_cannot_use_the_api() {
     let victim = r#"{"id":"1-4-in-end-mill"}"#;
 
     // What a cross-site form or no-cors fetch can send without a preflight: text/plain.
-    let (status, _, body) = post(port, "/api/db/shop/delete",
-        "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\n", victim);
+    let (status, _, body) =
+        post(port, "/api/db/shop/delete", "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\n", victim);
     assert_eq!(status, 403, "{body}");
     // Even with the right Content-Type, a foreign Origin is refused.
-    let (status, _, _) = post(port, "/api/db/shop/delete",
-        "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\n", victim);
+    let (status, _, _) =
+        post(port, "/api/db/shop/delete", "Host: 127.0.0.1\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\n", victim);
     assert_eq!(status, 403);
     // No Origin, but not JSON either (a plain HTML form post).
     let (status, _, _) = post(port, "/api/db/shop/delete", "Host: 127.0.0.1\r\nContent-Type: text/plain\r\n", victim);
@@ -385,9 +390,12 @@ fn other_web_pages_cannot_use_the_api() {
 
     // The page's own requests still work, by either name.
     for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
-        let (status, _, body) = post(port, "/api/db/shop/group/add",
+        let (status, _, body) = post(
+            port,
+            "/api/db/shop/group/add",
             &format!("Host: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json; charset=utf-8\r\n"),
-            &format!(r#"{{"name":"from {host}"}}"#));
+            &format!(r#"{{"name":"from {host}"}}"#),
+        );
         assert_eq!(status, 200, "{host}: {body}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -397,7 +405,8 @@ fn other_web_pages_cannot_use_the_api() {
 fn oversized_and_malformed_requests_are_refused_and_the_server_lives() {
     let dir = temp_dir("limits");
     let port = start(dir.clone());
-    let (status, _, _) = raw(port, "POST /api/new HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 99999999999999\r\n\r\n");
+    let (status, _, _) =
+        raw(port, "POST /api/new HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 99999999999999\r\n\r\n");
     assert_eq!(status, 413);
     let (status, _, _) = raw(port, "POST /api/new HTTP/1.1\r\nHost: localhost\r\nContent-Length: lots\r\n\r\n");
     assert_eq!(status, 400);
